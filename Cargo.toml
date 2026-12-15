@@ -1,0 +1,18 @@
+[package]
+name = "chess-vs-claude"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+eframe = "0.38.0"
+shakmaty = "0.30.3"
+
+# Native open/save dialogs for PGN files (Windows only; other platforms paste or drop files).
+[target.'cfg(windows)'.dependencies]
+rfd = "0.15"
+
+[profile.release]
+strip = true
+lto = true
+codegen-units = 1
+opt-level = 3

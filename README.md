@@ -1,0 +1,144 @@
+# Chess vs Claude
+
+A Windows desktop chess game, written in Rust, where you play against Claude.
+Claude's moves, hints, chat answers and game reviews all come from the **Claude Code CLI**
+(`claude -p`), so it runs on your Claude subscription with no API key.
+
+## Requirements
+
+- Windows 10 or 11 (64-bit)
+- [Claude Code](https://code.claude.com) installed and logged in. Check that this works in a
+  terminal before you start:
+
+  ```
+  claude -p "say hi"
+  ```
+
+## Run it
+
+Double-click `chess-vs-claude.exe`. Windows SmartScreen may warn you because the file
+isn't signed: click **More info → Run anyway**.
+
+## What's in the game
+
+**Board**
+- Move by clicking a piece and then a square, or by dragging it. Legal moves show as dots.
+- Last move, check and the selected piece are highlighted, and moves are animated.
+- Captured pieces and the material lead are shown next to each player.
+- Seven board colour themes, a light or dark window, and coordinates on the board.
+- **Flip** turns the board around (or press F).
+
+**Playing**
+- **New game…**: play White, Black or a random side, and pick the difficulty (5 to 100),
+  Claude's style and a time control.
+- **Time controls**: no clock, 3+2, 5+3, 10, 10+5, 15+10, 30 or 60 minutes. By default only your
+  clock runs, because Claude can take a minute or more per move at high levels. Tick
+  *Claude's clock runs too* for a fair clock.
+- **Undo** takes back your last move and Claude's reply (Ctrl+Z). **Resign** ends the game.
+- The game is saved as you play and picked up again the next time you open the app
+  (without its clock).
+
+**Claude's help**
+- **Hint**: Claude suggests a move for you, draws an arrow on the board and explains why.
+- **Chat** tab: ask Claude anything about the position mid-game.
+- **Review** tab: Claude points out your best moves and your mistakes, with a better move for
+  each mistake. Press **Show** to jump to that position.
+- **Evaluation bar**: shows who's ahead, from Claude's own read of the position after each of its
+  moves and each hint. It's Claude's estimate, not a chess engine's.
+
+**Claude's style** (chosen in New game; it changes both its moves and its comments)
+- *Balanced*: sound, all-round chess.
+- *Aggressive*: attacking moves, open lines toward your king, sacrifices for an attack.
+- *Defensive*: safe moves, a well-protected king, trades when ahead.
+- *Trash-talking rival*: plays to win, with playful trash talk in its comments (never rude).
+- *Friendly mentor*: clear, classical chess, and comments that explain its ideas.
+
+**Games and stats**
+- **Replay**: step through any game with ⏮ ◀ ▶ ⏭ under the board, the arrow keys, Home/End,
+  or by clicking a move in the move list.
+- **Save PGN / Open PGN / Paste PGN / Copy PGN / Copy FEN**. You can also drop a `.pgn` file onto
+  the window. Saved games go to `Documents\Chess vs Claude`.
+- **Edit position…**: set up any position (or paste a FEN), choose who moves and which side you
+  play, then **Play this position** against Claude.
+- **Stats** tab: your wins, losses and draws at each difficulty level, kept between runs.
+- **Opening names** from the lichess opening list, shown above the move list.
+- **Sounds** for moves, captures, check, the end of the game and Claude's answers.
+
+## Difficulty levels
+
+Difficulty runs from 5 to 100 in steps of 5. Every step up gives Claude more thinking: a
+bigger extended-thinking budget, a stronger model at the higher levels, longer analysis
+instructions, and (below 30) a wider choice of moves.
+
+| Levels | Band | Model (Auto) | Thinking budget | Other |
+|---|---|---|---|---|
+| 5–25 | Beginner | Haiku | none | Claude may only pick from a random part of the legal moves: 25% at level 5, then 40%, 55%, 70% and 85% at 25. Told to play on instinct. |
+| 30 | Club player | Haiku | 2,000 tokens | All legal moves. Told to check for hanging pieces and one-move tactics. |
+| 35–50 | Club player | Sonnet | 4,000 → 10,000 tokens | Same instructions. |
+| 55–65 | Strong club player | Sonnet | 12,000 → 16,000 tokens | Told to compare 2–3 candidate moves and calculate forcing lines. |
+| 70–75 | Strong club player | Opus | 18,000 → 20,000 tokens | Same instructions. |
+| 80–100 | Master | Opus | 22,000 → 30,000 tokens | Told to play at full strength and calculate deeply. |
+
+From level 30 the thinking budget goes up by 2,000 tokens with each step. It is passed to the
+CLI as `MAX_THINKING_TOKENS`; if your CLI version refuses it, the game retries without it. Claude
+is also asked to aim for a rating of about 400 + 24 × level (520 at level 5, 1600 at level 50,
+2800 at level 100). That's a target in the prompt, not a measured strength.
+
+In **Settings** you can override the model for Claude's moves (Auto, CLI default, Haiku, Sonnet
+or Opus) and pick the model for hints, chat and reviews (Auto uses Sonnet).
+
+## How Claude picks a move
+
+On Claude's turn the game runs `claude -p --model <model>` in the background and sends the prompt
+on stdin: the moves so far, the FEN and an ASCII board, the moves it may play, the level and
+style instructions, and a request to end with `MOVE:`, `EVAL:` and `COMMENT:` lines.
+
+The reply is checked with the `shakmaty` rules engine. If the move isn't legal (or isn't on the
+allowed list), Claude is told so and asked again, up to 3 times. After that, a random allowed
+move is played so the game can go on, and the game shows a note saying so. Each call times out
+after 4 to 9 minutes, depending on the level.
+
+The game finds `claude.exe` or `claude.cmd` on your PATH. It also looks in
+`%USERPROFILE%\.local\bin` and `%APPDATA%\npm`.
+
+The full rules are supported: castling, en passant, promotion (with a piece picker), check,
+checkmate, stalemate, insufficient material, the 50-move rule, threefold repetition and losing
+on time.
+
+## Keyboard
+
+← → step through moves · Home / End · F flip board · Ctrl+Z undo · Ctrl+N new game · Esc deselect
+
+## Where things are kept
+
+- Settings and stats: `%APPDATA%\ChessVsClaude\settings.txt`
+- The game in progress: `%APPDATA%\ChessVsClaude\last-game.pgn`
+- Saved games: `Documents\Chess vs Claude`
+
+## Build from source
+
+On Windows, with [Rust](https://rustup.rs) installed:
+
+```
+cargo build --release
+```
+
+The exe ends up in `target\release\chess-vs-claude.exe`.
+
+To cross-compile from Linux:
+
+```
+rustup target add x86_64-pc-windows-gnu
+sudo apt install gcc-mingw-w64-x86-64
+cargo build --release --target x86_64-pc-windows-gnu
+```
+
+Run the tests with `cargo test`.
+
+## Credits
+
+- The pieces are drawn with the DejaVu Sans font (`assets/DejaVuSans.ttf`), which is free to
+  redistribute under the Bitstream Vera / DejaVu license.
+- Opening names come from the lichess
+  [chess-openings](https://github.com/lichess-org/chess-openings) list, released into the public
+  domain (CC0). See `assets/OPENINGS-LICENSE.txt`.
