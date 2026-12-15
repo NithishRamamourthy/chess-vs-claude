@@ -4,6 +4,9 @@ A Windows desktop chess game, written in Rust, where you play against Claude.
 Claude's moves, hints, chat answers and game reviews all come from the **Claude Code CLI**
 (`claude -p`), so it runs on your Claude subscription with no API key.
 
+There is also a version for your phone that runs as a Claude page, in its own private
+repo: https://github.com/NithishRamamourthy/chess-vs-claude-page
+
 ## Requirements
 
 - Windows 10 or 11 (64-bit)
