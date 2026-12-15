@@ -1,0 +1,3 @@
+assets/openings.tsv comes from the lichess-org/chess-openings project
+(https://github.com/lichess-org/chess-openings), which is released into the
+public domain under CC0 1.0 Universal.
