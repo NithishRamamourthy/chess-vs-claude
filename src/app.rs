@@ -13,9 +13,11 @@ use shakmaty::fen::Fen;
 use shakmaty::{Board, CastlingMode, Chess, Color, File, Move, Piece, Position, Rank, Role, Square};
 
 use crate::ai::{self, ClaudeMove, Hint, Review, ReviewKind};
+use crate::checker;
 use crate::claude;
 use crate::clock::{self, Clock, TIME_CONTROLS};
 use crate::game::{self, Eval, Game, GameEnd, color_name, fen, game_result, targets, uci_squares};
+use crate::history::{self, History, Outcome};
 use crate::level::{self, Personality};
 use crate::openings::{self, Opening};
 use crate::pgn;
@@ -90,6 +92,7 @@ const COACH_MODELS: &[(&str, &str)] = &[
     ("opus", "Opus"),
 ];
 
+const NOT_SAVED: (u64, usize, bool, bool) = (u64::MAX, 0, false, false);
 const ANIM_SECS: f32 = 0.18;
 
 /// A request running on a background thread.
@@ -129,6 +132,7 @@ struct Anim {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Tab {
     Game,
+    History,
     Chat,
     Review,
     Stats,
@@ -244,6 +248,17 @@ pub struct ChessApp {
     pub view: Option<usize>,
     anim: Option<Anim>,
 
+    pub history: History,
+    /// This game's id in the history: when it started, in milliseconds.
+    pub started: u64,
+    /// Not in the history (a pasted or deleted game) until another move is played.
+    pub unsaved: bool,
+    /// A finished game opened from the history: undo starts a new game instead of changing it.
+    reopened: bool,
+    /// Mistakes from Claude's review, kept with the game.
+    mistakes: String,
+    confirm_delete: Option<u64>,
+
     pub game_id: u64,
     move_job: Option<Pending<Result<ClaudeMove, String>>>,
     coach_job: Option<(CoachKind, Pending<CoachOut>)>,
@@ -275,7 +290,7 @@ pub struct ChessApp {
     claude_path: Option<PathBuf>,
     opening: Option<Opening>,
     opening_key: (u64, usize),
-    autosave_key: (u64, usize, bool),
+    autosave_key: (u64, usize, bool, bool),
     applied_dark: Option<bool>,
 }
 
@@ -288,18 +303,42 @@ impl ChessApp {
         std::thread::spawn(openings::warm_up);
         // Start with a fresh game using the saved new-game choices (side, clock), unless an
         // unfinished game is resumed below.
+        app.history = History::load(settings::dir().map(|d| d.join("games")));
         app.new_game();
-        if app.settings.resume_last_game {
-            if let Some(text) = settings::dir().and_then(|d| std::fs::read_to_string(d.join("last-game.pgn")).ok()) {
-                if let Ok(p) = pgn::parse(&text) {
-                    if pgn::is_playable(&p.game) && !p.game.moves.is_empty() {
-                        app.load_parsed(p, false);
-                        app.toast("Resumed your last game.");
-                    }
-                }
+        if let Some(path) = settings::dir().map(|d| d.join("last-game.pgn")) {
+            if let Ok(text) = std::fs::read_to_string(&path) {
+                // Versions before 0.3 kept only this one game: when it was last written is the best date for it.
+                let written = std::fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map_or_else(now_ms, |d| d.as_millis() as u64);
+                app.restore_last_game(&text, written);
             }
         }
         app
+    }
+
+    /// Resume the game left over from last time, and make sure it is in the history.
+    fn restore_last_game(&mut self, text: &str, written: u64) {
+        let Ok(p) = pgn::parse(text) else { return };
+        if p.game.moves.is_empty() {
+            return;
+        }
+        let known = p.header("GameId").and_then(|v| v.parse().ok());
+        let id = known.unwrap_or_else(|| self.history.free_id(written));
+        // A result can also be written only in the headers (you resigned, or time ran out).
+        let finished = !pgn::is_playable(&p.game) || p.header("Result").is_some_and(|r| r != "*");
+        let resume = self.settings.resume_last_game && !finished;
+        if resume || known.is_none() {
+            self.load_saved(p, id);
+            self.save_history();
+        }
+        if resume {
+            self.toast("Resumed your last game.");
+        } else {
+            self.new_game();
+        }
     }
 
     /// For tests: no disk access, no CLI lookup.
@@ -322,6 +361,12 @@ impl ChessApp {
             flipped: false,
             view: None,
             anim: None,
+            history: History::load(None),
+            started: now_ms(),
+            unsaved: false,
+            reopened: false,
+            mistakes: String::new(),
+            confirm_delete: None,
             game_id: 0,
             move_job: None,
             coach_job: None,
@@ -349,7 +394,7 @@ impl ChessApp {
             claude_path: None,
             opening: None,
             opening_key: (u64::MAX, 0),
-            autosave_key: (u64::MAX, 0, false),
+            autosave_key: NOT_SAVED,
             applied_dark: None,
         }
     }
@@ -376,12 +421,15 @@ impl ChessApp {
 
     /// Start a new game from `start`, with the new-game settings.
     pub fn start_game(&mut self, start: Chess, human: Color) {
+        self.save_history();
         self.cancel_claude();
         self.game = Game::from_position(start);
         self.human = human;
         self.level = self.settings.level;
         self.personality = self.settings.personality;
         self.reset_ui_state();
+        self.started = self.history.free_id(now_ms());
+        self.unsaved = false;
         let tc = TIME_CONTROLS
             .get(self.settings.time_control)
             .copied()
@@ -415,6 +463,8 @@ impl ChessApp {
         self.chat.clear();
         self.chat_pending = None;
         self.review = None;
+        self.mistakes.clear();
+        self.reopened = false;
         self.clock = None;
         self.clock_snaps.clear();
         self.banner_dismissed = false;
@@ -449,6 +499,7 @@ impl ChessApp {
         }
         let capture = m.is_capture();
         self.game.play(m, comment);
+        self.unsaved = false;
         self.selected = None;
         self.drag_from = None;
         self.view = None;
@@ -515,6 +566,13 @@ impl ChessApp {
 
     /// Take back moves until it is your turn again.
     pub fn undo(&mut self) {
+        if self.reopened {
+            // Leave the finished game in the history as it was; playing on makes a new one.
+            self.reopened = false;
+            self.started = self.history.free_id(now_ms());
+            self.unsaved = true;
+            self.mistakes.clear();
+        }
         if let Some(p) = self.move_job.take() {
             p.cancel();
         }
@@ -573,20 +631,32 @@ impl ChessApp {
         let req = ai::request_for(&plan, &self.settings.model);
         let pos = self.game.pos().clone();
         let legal: Vec<Move> = pos.legal_moves().into_iter().collect();
-        let allowed = level::allowed_moves(&legal, &plan, level::time_seed());
         let movetext = self.game.movetext();
         let personality = self.personality;
+        let memory = self.memory(false);
         let (tx, rx) = mpsc::channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_cancel = cancel.clone();
         let ctx = ctx.clone();
         std::thread::spawn(move || {
+            let mut checked = match plan.check {
+                Some(c) => checker::check(&pos, c, &worker_cancel),
+                None => Vec::new(),
+            };
+            checked.truncate(12);
+            let allowed = if checked.is_empty() {
+                level::allowed_moves(&legal, &plan, level::time_seed())
+            } else {
+                checked.iter().map(|c| c.mv).collect()
+            };
             let spec = ai::MoveSpec {
                 pos: &pos,
                 movetext: &movetext,
                 plan: &plan,
                 personality,
                 allowed: &allowed,
+                checked: &checked,
+                memory: &memory,
             };
             let result = ai::think(&path, &req, &spec, &worker_cancel);
             let _ = tx.send(result);
@@ -660,6 +730,7 @@ impl ChessApp {
             self.opening.as_ref().map(|o| o.name.as_str()),
             !self.human,
             self.personality,
+            &self.memory(true),
             &self.chat,
             &q,
         );
@@ -695,6 +766,9 @@ impl ChessApp {
                             self.play(cm.mv, comment);
                             if let Some(e) = cm.eval {
                                 self.eval = Some((e, self.game.moves.len()));
+                                if let Some(m) = self.game.moves.last_mut() {
+                                    m.eval = Some(e);
+                                }
                             }
                         }
                         Err(e) if e == claude::CANCELLED => {}
@@ -724,7 +798,17 @@ impl ChessApp {
                         let q = self.chat_pending.take().unwrap_or_default();
                         self.chat.push((q, a));
                     }
-                    CoachOut::Review(Ok(r)) => self.review = Some(r),
+                    CoachOut::Review(Ok(r)) => {
+                        let found: Vec<String> = r
+                            .items
+                            .iter()
+                            .filter(|i| i.kind == ReviewKind::Mistake)
+                            .map(|i| format!("{} ({})", i.label, i.text))
+                            .collect();
+                        self.mistakes = found.join("; ");
+                        self.review = Some(r);
+                        self.autosave_key = NOT_SAVED;
+                    }
                     CoachOut::Hint(Err(e)) | CoachOut::Review(Err(e)) => {
                         ok = false;
                         if e != claude::CANCELLED {
@@ -859,7 +943,24 @@ impl ChessApp {
     }
 
     pub fn pgn_text(&self) -> String {
-        let (y, mo, d, _, _) = date_parts(level::time_seed() / 1_000_000_000);
+        pgn::write(&self.game, &self.pgn_headers())
+    }
+
+    /// The PGN kept in the app's own folder, with what it needs to carry the game on.
+    fn saved_text(&self) -> String {
+        let mut headers = self.pgn_headers();
+        headers.push(("GameId", self.started.to_string()));
+        headers.push(("Counted", u8::from(self.stats_recorded).to_string()));
+        if self.unsaved {
+            headers.push(("Unsaved", "1".into()));
+        }
+        if !self.mistakes.is_empty() {
+            headers.push(("ReviewMistakes", self.mistakes.clone()));
+        }
+        pgn::write(&self.game, &headers)
+    }
+
+    fn pgn_headers(&self) -> Vec<(&'static str, String)> {
         let (white, black) = if self.human == Color::White {
             ("You".to_string(), self.claude_label())
         } else {
@@ -868,7 +969,7 @@ impl ChessApp {
         let mut headers = vec![
             ("Event", "Chess vs Claude".to_string()),
             ("Site", "Chess vs Claude desktop app".to_string()),
-            ("Date", format!("{y:04}.{mo:02}.{d:02}")),
+            ("Date", history::local_date(self.started, "%Y.%m.%d")),
             ("Round", "-".to_string()),
             ("White", white),
             ("Black", black),
@@ -883,11 +984,12 @@ impl ChessApp {
         if let Some(end) = &self.game.result {
             headers.push(("Termination", end.text.clone()));
         }
-        pgn::write(&self.game, &headers)
+        headers
     }
 
     /// Replace the current game with one read from PGN.
     pub fn load_parsed(&mut self, p: pgn::Parsed, toast: bool) {
+        self.save_history();
         self.cancel_claude();
         let human = match p.header("HumanColor").map(str::to_ascii_lowercase).as_deref() {
             Some("white") => Color::White,
@@ -937,6 +1039,8 @@ impl ChessApp {
         self.game = game;
         self.human = human;
         self.reset_ui_state();
+        self.started = self.history.free_id(now_ms());
+        self.unsaved = true;
         self.flipped = false;
         self.stats_recorded = true; // loaded games don't count; an unfinished one counts when it ends
         if self.game.result.is_none() {
@@ -949,6 +1053,13 @@ impl ChessApp {
             .rev()
             .find_map(|m| m.comment.clone())
             .unwrap_or_default();
+        self.eval = self
+            .game
+            .moves
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, m)| m.eval.map(|e| (e, i + 1)));
         if toast {
             let msg = if self.game.result.is_some() {
                 "Game loaded. Use ◀ ▶ or the arrow keys to step through it."
@@ -957,6 +1068,95 @@ impl ChessApp {
             };
             self.toast(msg);
         }
+    }
+
+    /// Load a game the app saved itself, keeping its place in the history.
+    fn load_saved(&mut self, p: pgn::Parsed, id: u64) {
+        let counted = p.header("Counted") == Some("1");
+        let unsaved = p.header("Unsaved") == Some("1");
+        let mistakes = p.header("ReviewMistakes").unwrap_or_default().to_string();
+        self.load_parsed(p, false);
+        self.started = id;
+        self.unsaved = unsaved;
+        self.mistakes = mistakes;
+        self.stats_recorded |= counted;
+        self.reopened = self.game.result.is_some();
+    }
+
+    /// Put the game on the board into the history, once you have made a move in it.
+    fn save_history(&mut self) {
+        let you_moved = self.game.positions[..self.game.moves.len()]
+            .iter()
+            .any(|p| p.turn() == self.human);
+        if self.unsaved || !you_moved {
+            return;
+        }
+        self.update_opening();
+        self.history.save(self.started, self.saved_text());
+    }
+
+    /// Open a game from the history: replay it if it's over, carry on if it isn't.
+    pub fn open_saved(&mut self, id: u64) {
+        self.save_history();
+        let Some(text) = self.history.get(id).map(|e| e.text.clone()) else {
+            return;
+        };
+        match pgn::parse(&text) {
+            Ok(p) => self.load_saved(p, id),
+            Err(e) => {
+                self.toast(format!("Couldn't read that game: {e}"));
+                return;
+            }
+        }
+        self.editor = None;
+        self.tab = Tab::Game;
+        if self.game.result.is_some() {
+            self.banner_dismissed = true;
+            self.go_to(0);
+            self.toast("Use ◀ ▶ or the arrow keys to step through the game.");
+        } else {
+            self.toast("Carry on where you left off.");
+        }
+    }
+
+    pub fn delete_saved(&mut self, id: u64) {
+        match self.history.delete(id) {
+            Ok(()) if id == self.started => {
+                self.unsaved = true;
+                self.autosave_key = NOT_SAVED;
+            }
+            Ok(()) => {}
+            Err(e) => self.toast(format!("Couldn't delete that game: {e}")),
+        }
+    }
+
+    fn memory(&self, full: bool) -> String {
+        if self.settings.remember_games {
+            self.history.memory(self.started, full)
+        } else {
+            String::new()
+        }
+    }
+
+    /// What Claude had last said at the position on the board.
+    pub fn shown_comment(&self) -> &str {
+        if self.is_live() {
+            return &self.claude_comment;
+        }
+        let seen = &self.game.moves[..self.view_index()];
+        seen.iter().rev().find_map(|m| m.comment.as_deref()).unwrap_or("")
+    }
+
+    /// Claude's last evaluation at the position on the board, and the move it came after.
+    pub fn shown_eval(&self) -> Option<(Eval, usize)> {
+        if self.is_live() {
+            return self.eval;
+        }
+        let seen = &self.game.moves[..self.view_index()];
+        seen.iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, m)| m.eval.map(|e| (e, i + 1)))
     }
 
     fn load_pgn_text(&mut self, text: &str) -> Result<(), String> {
@@ -1005,14 +1205,20 @@ impl ChessApp {
         if !self.persist {
             return;
         }
-        let key = (self.game_id, self.game.moves.len(), self.game.result.is_some());
+        let key = (
+            self.game_id,
+            self.game.moves.len(),
+            self.game.result.is_some(),
+            self.unsaved,
+        );
         if key == self.autosave_key {
             return;
         }
         self.autosave_key = key;
+        self.save_history();
         if let Some(d) = settings::dir() {
             let _ = std::fs::create_dir_all(&d);
-            let _ = std::fs::write(d.join("last-game.pgn"), self.pgn_text());
+            let _ = std::fs::write(d.join("last-game.pgn"), self.saved_text());
         }
     }
 
@@ -1042,6 +1248,10 @@ impl ChessApp {
 // ---------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------
+
+fn now_ms() -> u64 {
+    level::time_seed() / 1_000_000
+}
 
 /// UTC date and time from Unix seconds: (year, month, day, hour, minute).
 pub fn date_parts(secs: u64) -> (i64, u32, u32, u32, u32) {
@@ -1502,7 +1712,7 @@ impl ChessApp {
     fn eval_bar(&self, painter: &egui::Painter, rect: Rect) {
         let bottom = self.bottom_color();
         painter.rect_filled(rect, 3.0, Color32::from_gray(40));
-        let share = self.eval.map(|(e, _)| e.white_share()).unwrap_or(0.5);
+        let share = self.shown_eval().map(|(e, _)| e.white_share()).unwrap_or(0.5);
         let white_h = rect.height() * share;
         let white_rect = if bottom == Color::White {
             Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - white_h), rect.max)
@@ -1514,7 +1724,7 @@ impl ChessApp {
             [rect.left_center(), rect.right_center()],
             Stroke::new(1.0, Color32::from_rgb(200, 60, 60)),
         );
-        if let Some((e, _)) = self.eval {
+        if let Some((e, _)) = self.shown_eval() {
             let white_ahead = e.bar_value() >= 0.0;
             let at_bottom = white_ahead == (bottom == Color::White);
             let (p, align, col) = if at_bottom {
@@ -2137,9 +2347,11 @@ impl ChessApp {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 1.0;
             for (t, name) in [
                 (Tab::Game, "Game"),
+                (Tab::History, "History"),
                 (Tab::Chat, "Chat"),
                 (Tab::Review, "Review"),
                 (Tab::Stats, "Stats"),
@@ -2151,6 +2363,7 @@ impl ChessApp {
         ui.separator();
         match self.tab {
             Tab::Game => self.game_tab(ui),
+            Tab::History => self.history_tab(ui),
             Tab::Chat => self.chat_tab(ui),
             Tab::Review => self.review_tab(ui),
             Tab::Stats => self.stats_tab(ui),
@@ -2210,15 +2423,15 @@ impl ChessApp {
         if let Some(note) = &self.note {
             ui.colored_label(AMBER, note);
         }
-        if !self.claude_comment.is_empty() {
+        if !self.shown_comment().is_empty() {
             ui.add_space(4.0);
             egui::Frame::group(ui.style()).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.label(RichText::new("Claude says:").strong());
-                ui.label(RichText::new(&self.claude_comment).italics());
+                ui.label(RichText::new(self.shown_comment()).italics());
             });
         }
-        if let Some((e, ply)) = self.eval {
+        if let Some((e, ply)) = self.shown_eval() {
             let who = match e.bar_value() {
                 v if v > 0.3 => "White is better",
                 v if v < -0.3 => "Black is better",
@@ -2383,6 +2596,93 @@ impl ChessApp {
                         ui.label(RichText::new(self.last_raw.trim()).small());
                     });
             });
+        }
+    }
+
+    fn history_tab(&mut self, ui: &mut egui::Ui) {
+        let n = self.history.entries().len();
+        ui.label(RichText::new("Your games").strong());
+        if n == 0 {
+            ui.weak("Every game you play is saved here, move by move. Make your first move to start one.");
+        } else {
+            ui.horizontal(|ui| {
+                ui.weak(format!("{n} saved on this computer"));
+                if n > 1 && ui.small_button("Copy all as PGN").clicked() {
+                    let all: Vec<&str> = self.history.entries().iter().map(|e| e.text.as_str()).collect();
+                    ui.ctx().copy_text(all.join("\n"));
+                    self.toast("All your games copied as PGN.");
+                }
+            });
+        }
+        if let Some(e) = &self.history.error {
+            ui.colored_label(RED, e);
+        }
+        ui.add_space(4.0);
+        let (mut open, mut delete, mut copied) = (None, None, false);
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            for e in self.history.entries() {
+                egui::Frame::group(ui.style()).show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let (tag, col) = match e.outcome {
+                        Outcome::Won => ("Won", GREEN),
+                        Outcome::Lost => ("Lost", RED),
+                        Outcome::Drawn => ("Draw", ui.visuals().text_color()),
+                        Outcome::Unfinished => ("Unfinished", AMBER),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(tag).strong().color(col));
+                        if e.id == self.started && !self.unsaved {
+                            ui.weak("on the board");
+                        }
+                    });
+                    ui.label(e.opening.as_deref().unwrap_or("No named opening"));
+                    let moves = e.full_moves();
+                    ui.weak(format!(
+                        "{} · {} · Level {} · {moves} move{}",
+                        e.date(),
+                        color_name(e.human),
+                        e.level,
+                        if moves == 1 { "" } else { "s" }
+                    ));
+                    ui.horizontal(|ui| {
+                        if self.confirm_delete == Some(e.id) {
+                            ui.label("Delete this game?");
+                            if ui.button("Yes, delete").clicked() {
+                                delete = Some(e.id);
+                                self.confirm_delete = None;
+                            }
+                            if ui.button("No").clicked() {
+                                self.confirm_delete = None;
+                            }
+                            return;
+                        }
+                        let label = if e.outcome == Outcome::Unfinished {
+                            "Continue"
+                        } else {
+                            "Replay"
+                        };
+                        if ui.button(label).clicked() {
+                            open = Some(e.id);
+                        }
+                        if ui.button("Copy PGN").clicked() {
+                            ui.ctx().copy_text(e.text.clone());
+                            copied = true;
+                        }
+                        if ui.button("Delete…").clicked() {
+                            self.confirm_delete = Some(e.id);
+                        }
+                    });
+                });
+            }
+        });
+        if copied {
+            self.toast("Game copied as PGN.");
+        }
+        if let Some(id) = delete {
+            self.delete_saved(id);
+        }
+        if let Some(id) = open {
+            self.open_saved(id);
         }
     }
 
@@ -2624,6 +2924,8 @@ impl ChessApp {
                 &mut self.settings.resume_last_game,
                 "Resume an unfinished game when the app starts",
             );
+            ui.checkbox(&mut self.settings.remember_games, "Claude remembers my past games")
+                .on_hover_text("Claude sees your recent games when it picks a move or answers in Chat.");
             match &self.claude_path {
                 Some(p) => ui.weak(format!("Claude CLI: {}", p.display())),
                 None => ui.colored_label(RED, "Claude CLI not found on PATH"),
@@ -2632,7 +2934,7 @@ impl ChessApp {
                 self.claude_path = claude::find_claude();
             }
             if let Some(d) = settings::dir() {
-                ui.weak(format!("Settings and stats: {}", d.display()));
+                ui.weak(format!("Settings, stats and games: {}", d.display()));
             }
             ui.add_space(8.0);
             ui.label(RichText::new("Keyboard").strong());
@@ -3088,6 +3390,120 @@ mod tests {
         assert_eq!(c.game.result.as_ref().unwrap().winner, Some(Color::Black));
         assert!(c.stats_recorded, "loaded finished games are not counted");
         assert!(c.load_pgn_text("hello there").is_err());
+    }
+
+    fn play_all(a: &mut ChessApp, moves: &[&str]) {
+        for u in moves {
+            play_uci(a, u);
+        }
+    }
+
+    #[test]
+    fn every_game_is_kept_in_the_history() {
+        let mut a = app();
+        a.save_history();
+        assert!(a.history.entries().is_empty(), "nothing to save before the first move");
+        play_all(&mut a, &["e2e4", "c7c5"]);
+        a.game.moves[1].comment = Some("Sharp!".into());
+        a.game.moves[1].eval = Some(Eval::Pawns(0.4));
+        play_uci(&mut a, "g1f3");
+        let first = a.started;
+        a.new_game();
+        play_all(&mut a, &["d2d4", "d7d5"]);
+        a.resign();
+        let second = a.started;
+        assert_ne!(first, second);
+        // Going back to the unfinished game saves the one on the board first.
+        a.open_saved(first);
+        assert_eq!(a.history.entries().len(), 2);
+        assert_eq!(a.history.get(second).unwrap().outcome, Outcome::Lost);
+        assert_eq!(a.game.sans(), vec!["e4", "c5", "Nf3"]);
+        assert!(a.claude_to_move());
+        assert_eq!(a.shown_eval(), Some((Eval::Pawns(0.4), 2)));
+        a.go_to(1);
+        assert_eq!((a.shown_comment(), a.shown_eval()), ("", None));
+        a.go_to(2);
+        assert_eq!(a.shown_comment(), "Sharp!");
+        // Carrying on adds to the same game.
+        play_uci(&mut a, "d7d6");
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 2);
+        assert_eq!(a.history.get(first).unwrap().plies, 4);
+        assert!(
+            a.history
+                .get(first)
+                .unwrap()
+                .opening
+                .as_ref()
+                .unwrap()
+                .starts_with("Sicilian")
+        );
+    }
+
+    #[test]
+    fn undo_on_a_replayed_game_keeps_the_saved_one() {
+        let mut a = app();
+        play_all(&mut a, &["e2e4", "e7e5", "g1f3", "b8c6"]);
+        a.resign();
+        let id = a.started;
+        a.open_saved(id);
+        assert_eq!(a.view, Some(0));
+        let text = a.history.get(id).unwrap().text.clone();
+        a.undo();
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 1);
+        play_uci(&mut a, "f1c4");
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 2);
+        assert_eq!(a.history.get(id).unwrap().text, text);
+        assert_eq!(a.settings.stats[&a.level].losses, 1);
+    }
+
+    #[test]
+    fn pasted_and_deleted_games_wait_for_a_move() {
+        let mut a = app();
+        a.load_pgn_text("1. e4 e5 *").unwrap();
+        a.save_history();
+        assert!(a.history.entries().is_empty());
+        play_uci(&mut a, "g1f3");
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 1);
+        a.delete_saved(a.started);
+        a.save_history();
+        assert!(a.history.entries().is_empty());
+        play_uci(&mut a, "b8c6");
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 1);
+    }
+
+    #[test]
+    fn last_game_is_resumed_or_filed() {
+        // From this version: same id, no copy.
+        let mut a = app();
+        play_all(&mut a, &["e2e4", "e7e5"]);
+        a.started = 777;
+        let text = a.saved_text();
+        let mut b = app();
+        b.restore_last_game(&text, 5);
+        assert_eq!((b.started, b.game.moves.len()), (777, 2));
+        assert_eq!(b.history.entries()[0].id, 777);
+        // From an older version, already finished: goes into the history, and a new game starts.
+        a.resign();
+        let mut c = app();
+        c.restore_last_game(&a.pgn_text(), 5);
+        assert!(c.game.moves.is_empty());
+        assert_eq!(c.history.get(5).unwrap().outcome, Outcome::Lost);
+        assert!(c.settings.stats.is_empty(), "it was counted when it was played");
+    }
+
+    #[test]
+    fn memory_follows_the_setting() {
+        let mut a = app();
+        play_all(&mut a, &["e2e4", "e7e5", "g1f3", "b8c6"]);
+        a.new_game();
+        assert!(a.memory(false).contains("1. e4 e5 2. Nf3 Nc6"));
+        a.settings.remember_games = false;
+        assert_eq!(a.memory(true), "");
     }
 
     #[test]

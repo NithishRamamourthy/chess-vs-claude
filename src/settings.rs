@@ -71,6 +71,8 @@ pub struct Settings {
     pub time_control: usize,
     pub claude_on_clock: bool,
     pub resume_last_game: bool,
+    /// Tell Claude about your earlier games.
+    pub remember_games: bool,
     /// Results by level.
     pub stats: BTreeMap<u8, Record>,
 }
@@ -93,6 +95,7 @@ impl Default for Settings {
             time_control: 0,
             claude_on_clock: false,
             resume_last_game: true,
+            remember_games: true,
             stats: BTreeMap::new(),
         }
     }
@@ -121,6 +124,7 @@ impl Settings {
         kv("time_control", self.time_control.to_string());
         kv("claude_on_clock", b(self.claude_on_clock).into());
         kv("resume_last_game", b(self.resume_last_game).into());
+        kv("remember_games", b(self.remember_games).into());
         for (lvl, r) in &self.stats {
             kv(&format!("stats.{lvl}"), format!("{},{},{}", r.wins, r.losses, r.draws));
         }
@@ -153,6 +157,7 @@ impl Settings {
                 "time_control" => s.time_control = v.parse().unwrap_or(0),
                 "claude_on_clock" => s.claude_on_clock = flag,
                 "resume_last_game" => s.resume_last_game = flag,
+                "remember_games" => s.remember_games = flag,
                 _ => {
                     if let Some(lvl) = k.strip_prefix("stats.") {
                         let nums: Vec<u32> = v.split(',').filter_map(|n| n.trim().parse().ok()).collect();
@@ -220,6 +225,7 @@ mod tests {
         let mut s = Settings::default();
         s.board_theme = 3;
         s.dark_mode = false;
+        s.remember_games = false;
         s.model = "".into();
         s.level = 85;
         s.personality = Personality::Rival;
