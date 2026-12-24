@@ -59,6 +59,12 @@ isn't signed: click **More info → Run anyway**.
 **Games and stats**
 - **Replay**: step through any game with ⏮ ◀ ▶ ⏭ under the board, the arrow keys, Home/End,
   or by clicking a move in the move list.
+- **History** tab: every game you play is saved by itself, with each move you and Claude made and
+  what Claude said. Press **Replay** to step through a finished game, or **Continue** to carry on
+  with an unfinished one (without its clock). You can also copy games as PGN or delete them.
+- **Claude remembers your games**: when it picks a move, Claude sees the results, openings and
+  reviewed mistakes of your last 8 games. In Chat it sees every move of the last 5. Turn this off
+  in Settings.
 - **Save PGN / Open PGN / Paste PGN / Copy PGN / Copy FEN**. You can also drop a `.pgn` file onto
   the window. Saved games go to `Documents\Chess vs Claude`.
 - **Edit position…**: set up any position (or paste a FEN), choose who moves and which side you
@@ -71,7 +77,9 @@ isn't signed: click **More info → Run anyway**.
 
 Difficulty runs from 5 to 100 in steps of 5. Every step up gives Claude more thinking: a
 bigger extended-thinking budget, a stronger model at the higher levels, longer analysis
-instructions, and (below 30) a wider choice of moves.
+instructions, and (below 30) a wider choice of moves. From level 30 a **move checker** also looks
+2 to 6 turns ahead and rules out moves that lose too much, so Claude doesn't leave pieces hanging.
+The higher the level, the further it looks and the less it lets through. Claude picks from the rest.
 
 | Levels | Band | Model (Auto) | Thinking budget | Other |
 |---|---|---|---|---|
@@ -94,11 +102,14 @@ or Opus) and pick the model for hints, chat and reviews (Auto uses Sonnet).
 
 On Claude's turn the game runs `claude -p --model <model>` in the background and sends the prompt
 on stdin: the moves so far, the FEN and an ASCII board, the moves it may play, the level and
-style instructions, and a request to end with `MOVE:`, `EVAL:` and `COMMENT:` lines.
+style instructions, a summary of your recent games, and a request to end with `MOVE:`, `EVAL:` and `COMMENT:` lines.
+
+From level 30 up, the list of moves comes from the move checker (`src/checker.rs`), best first, with
+a score and the likely continuation for each. Hints use it too.
 
 The reply is checked with the `shakmaty` rules engine. If the move isn't legal (or isn't on the
-allowed list), Claude is told so and asked again, up to 3 times. After that, a random allowed
-move is played so the game can go on, and the game shows a note saying so. Each call times out
+allowed list), Claude is told so and asked again, up to 3 times. After that, the
+checker's best move (or a random allowed one below level 30) is played so the game can go on, and the game shows a note saying so. Each call times out
 after 4 to 9 minutes, depending on the level.
 
 The game finds `claude.exe` or `claude.cmd` on your PATH. It also looks in
@@ -115,8 +126,9 @@ on time.
 ## Where things are kept
 
 - Settings and stats: `%APPDATA%\ChessVsClaude\settings.txt`
+- Your game history: `%APPDATA%\ChessVsClaude\games`, one PGN file per game
 - The game in progress: `%APPDATA%\ChessVsClaude\last-game.pgn`
-- Saved games: `Documents\Chess vs Claude`
+- Games you save with **Save PGN**: `Documents\Chess vs Claude`
 
 ## Build from source
 
