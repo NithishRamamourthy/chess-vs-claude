@@ -5,9 +5,14 @@
 //! - the extended-thinking budget passed to the CLI as `MAX_THINKING_TOKENS`,
 //! - how hard the prompt asks Claude to analyse, and the playing strength it aims for,
 //! - and at the lowest levels, a random shortlist of legal moves to choose from, so Claude
-//!   misses things the way a beginner does.
+//!   misses things the way a beginner does,
+//! - from level 30, how strictly the move checker rules out moves that lose too much.
+
+use std::time::Duration;
 
 use shakmaty::Move;
+
+use crate::checker::Check;
 
 pub const MIN_LEVEL: u8 = 5;
 pub const MAX_LEVEL: u8 = 100;
@@ -32,6 +37,8 @@ pub struct LevelPlan {
     pub thinking_tokens: u32,
     /// Share of the legal moves Claude may choose from (1.0 = all of them).
     pub move_share: f32,
+    /// How Claude's moves are checked before it chooses (`None` = not at all).
+    pub check: Option<Check>,
     /// How many seconds to wait for an answer.
     pub timeout_secs: u64,
     /// How hard the prompt asks Claude to analyse.
@@ -54,6 +61,21 @@ pub fn plan(level: u8) -> LevelPlan {
     } else {
         1.0
     };
+    let check = (level >= 30).then(|| Check {
+        depth: match level {
+            ..=40 => 2,
+            45..=55 => 3,
+            60..=75 => 4,
+            80..=90 => 5,
+            _ => 6,
+        },
+        window: if level <= 60 {
+            200 - (level as i32 - 30) * 14 / 3
+        } else {
+            60 - (level as i32 - 60) * 6 / 5
+        },
+        time: Duration::from_millis(if level < 80 { 1500 } else { 3000 }),
+    });
     let (band, analysis) = match level {
         ..=25 => (
             "Beginner",
@@ -84,6 +106,7 @@ pub fn plan(level: u8) -> LevelPlan {
         model,
         thinking_tokens,
         move_share,
+        check,
         timeout_secs: 240 + 3 * level as u64,
         analysis,
         band,
@@ -100,6 +123,8 @@ impl LevelPlan {
         };
         let share = if self.move_share < 1.0 {
             format!(", picks from {:.0}% of its moves", self.move_share * 100.0)
+        } else if let Some(c) = &self.check {
+            format!(", moves checked {} turns ahead", c.depth)
         } else {
             String::new()
         };

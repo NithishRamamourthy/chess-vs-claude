@@ -54,6 +54,8 @@ pub struct Played {
     pub to: Square,
     /// What Claude said with this move (only for Claude's moves).
     pub comment: Option<String>,
+    /// Claude's evaluation after this move.
+    pub eval: Option<Eval>,
 }
 
 /// How a finished game ended.
@@ -132,6 +134,7 @@ impl Game {
             from,
             to,
             comment,
+            eval: None,
         });
         self.result = game_result(self.pos(), &self.positions);
         self.moves.last().unwrap()

@@ -4,7 +4,7 @@ use shakmaty::fen::Fen;
 use shakmaty::san::SanPlus;
 use shakmaty::{CastlingMode, Chess, Position};
 
-use crate::game::{Game, fen};
+use crate::game::{Eval, Game, fen};
 
 /// Write a game as PGN. `headers` come first, in order; Result/FEN/SetUp are added as needed.
 pub fn write(game: &Game, headers: &[(&str, String)]) -> String {
@@ -29,14 +29,23 @@ pub fn write(game: &Game, headers: &[(&str, String)]) -> String {
         let ply = start + i;
         if ply % 2 == 0 {
             tokens.push(format!("{}.", ply / 2 + 1));
-        } else if i == 0 || game.moves[i - 1].comment.is_some() {
+        } else if i == 0 || game.moves[i - 1].comment.is_some() || game.moves[i - 1].eval.is_some() {
             tokens.push(format!("{}...", ply / 2 + 1));
         }
         tokens.push(p.san.clone());
+        let mut note = Vec::new();
+        match p.eval {
+            Some(Eval::Pawns(v)) => note.push(format!("[%eval {v:.2}]")),
+            Some(Eval::Mate(n)) => note.push(format!("[%eval #{n}]")),
+            None => {}
+        }
         if let Some(c) = &p.comment {
             if !c.trim().is_empty() {
-                tokens.push(format!("{{{}}}", c.replace(['{', '}'], "")));
+                note.push(c.replace(['{', '}'], ""));
             }
+        }
+        if !note.is_empty() {
+            tokens.push(format!("{{{}}}", note.join(" ")));
         }
     }
     tokens.push(result.to_string());
@@ -78,8 +87,29 @@ impl Parsed {
     }
 }
 
-/// Read the first game in a PGN text. Comments after a move are kept as that move's comment.
-pub fn parse(text: &str) -> Result<Parsed, String> {
+/// Take commands like `[%eval 0.35]` out of a comment. Returns the rest and the evaluation.
+fn take_commands(comment: &str) -> (String, Option<Eval>) {
+    let mut rest = String::new();
+    let mut eval = None;
+    let mut s = comment;
+    while let Some(a) = s.find("[%") {
+        let Some(len) = s[a..].find(']') else { break };
+        if let Some(v) = s[a + 2..a + len].strip_prefix("eval ") {
+            let v = v.split(',').next().unwrap_or("").trim();
+            eval = match v.strip_prefix('#') {
+                Some(n) => n.parse().ok().map(Eval::Mate),
+                None => v.parse().ok().filter(|p: &f32| p.is_finite()).map(Eval::Pawns),
+            };
+        }
+        rest.push_str(&s[..a]);
+        s = &s[a + len + 1..];
+    }
+    rest.push_str(s);
+    (rest.split_whitespace().collect::<Vec<_>>().join(" "), eval)
+}
+
+/// Split the first game in a PGN text into its headers and its move text.
+pub fn split(text: &str) -> (Vec<(String, String)>, String) {
     let text = text.trim_start_matches('\u{feff}');
     let mut headers = Vec::new();
     let mut body = String::new();
@@ -105,7 +135,12 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
         body.push_str(line);
         body.push('\n');
     }
+    (headers, body)
+}
 
+/// Read the first game in a PGN text. Comments after a move are kept as that move's comment.
+pub fn parse(text: &str) -> Result<Parsed, String> {
+    let (headers, body) = split(text);
     let start: Chess = match headers.iter().find(|(k, _)| k.eq_ignore_ascii_case("FEN")) {
         Some((_, f)) => {
             let fen: Fen = f.parse().map_err(|e| format!("Bad FEN header: {e}"))?;
@@ -132,13 +167,16 @@ pub fn parse(text: &str) -> Result<Parsed, String> {
                     .map(|p| i + p)
                     .unwrap_or(chars.len());
                 let comment: String = chars[i + 1..end].iter().collect();
-                let comment = comment.split_whitespace().collect::<Vec<_>>().join(" ");
-                if depth == 0 && !comment.is_empty() {
+                let (comment, eval) = take_commands(&comment);
+                if depth == 0 {
                     if let Some(last) = game.moves.last_mut() {
-                        last.comment = Some(match last.comment.take() {
-                            Some(prev) => format!("{prev} {comment}"),
-                            None => comment,
-                        });
+                        last.eval = eval.or(last.eval);
+                        if !comment.is_empty() {
+                            last.comment = Some(match last.comment.take() {
+                                Some(prev) => format!("{prev} {comment}"),
+                                None => comment,
+                            });
+                        }
                     }
                 }
                 i = end + 1;
@@ -234,6 +272,25 @@ mod tests {
         assert_eq!(p.game.sans(), g.sans());
         assert_eq!(p.game.moves[1].comment.as_deref(), Some("Classic reply"));
         assert!(p.game.moves[0].comment.is_none());
+    }
+
+    #[test]
+    fn evaluations_round_trip() {
+        let mut g = Game::default();
+        play(&mut g, "e2e4", None);
+        play(&mut g, "e7e5", Some("Hello"));
+        g.moves[1].eval = Some(Eval::Pawns(-0.3));
+        play(&mut g, "g1f3", None);
+        play(&mut g, "b8c6", None);
+        g.moves[3].eval = Some(Eval::Mate(-2));
+        let text = write(&g, &[]);
+        assert!(text.contains("e5 {[%eval -0.30] Hello} 2. Nf3 Nc6 {[%eval #-2]}"));
+        let p = parse(&text).unwrap().game;
+        assert_eq!(p.moves[1].eval, Some(Eval::Pawns(-0.3)));
+        assert_eq!(p.moves[1].comment.as_deref(), Some("Hello"));
+        assert_eq!(p.moves[3].eval, Some(Eval::Mate(-2)));
+        assert_eq!(p.moves[3].comment, None);
+        assert_eq!(take_commands("a [%clk 0:01] b [%eval"), ("a b [%eval".into(), None));
     }
 
     #[test]
