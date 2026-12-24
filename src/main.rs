@@ -3,9 +3,11 @@
 
 mod ai;
 mod app;
+mod checker;
 mod claude;
 mod clock;
 mod game;
+mod history;
 mod level;
 mod openings;
 mod pgn;

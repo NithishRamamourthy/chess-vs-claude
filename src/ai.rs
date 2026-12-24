@@ -9,6 +9,7 @@ use shakmaty::san::{San, SanPlus};
 use shakmaty::uci::UciMove;
 use shakmaty::{Chess, Color, EnPassantMode, File, Move, Position, Rank, Square};
 
+use crate::checker::{self, Sound};
 use crate::claude::{self, Request};
 use crate::game::{Eval, color_name, uci};
 use crate::level::{self, LevelPlan, Personality};
@@ -100,8 +101,12 @@ pub struct MoveSpec<'a> {
     pub movetext: &'a str,
     pub plan: &'a LevelPlan,
     pub personality: Personality,
-    /// The moves Claude may choose from (all legal moves above level 25).
+    /// The moves Claude may choose from.
     pub allowed: &'a [Move],
+    /// The same moves with their scores, when the move checker has looked at them.
+    pub checked: &'a [Sound],
+    /// What Claude is told about earlier games (may be empty).
+    pub memory: &'a str,
 }
 
 pub fn build_prompt(spec: &MoveSpec, feedback: Option<&str>) -> String {
@@ -119,21 +124,48 @@ pub fn build_prompt(spec: &MoveSpec, feedback: Option<&str>) -> String {
     } else {
         "Your legal moves"
     };
+    let memory = if spec.memory.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "{}Use them the way a regular opponent would: vary your openings, and steer toward \
+             positions this human has found hard, while keeping to the strength above. Mention an \
+             earlier game in your comment only when it truly fits.\n\n",
+            spec.memory
+        )
+    };
+    let moves = if spec.checked.is_empty() {
+        format!(
+            "{list_name} (SAN): {}\nSame moves in UCI: {}\n",
+            legal_san.join(" "),
+            legal_uci.join(" ")
+        )
+    } else {
+        format!(
+            "A move checker has looked a few turns ahead. These are the sound moves, best first, with \
+             the score in pawns from your side (+ is good for you). Moves that lose material or get \
+             mated were left out. Trust these scores over your own reading of the board.\n{}",
+            checker::describe(pos, spec.checked)
+        )
+    };
+    let truthful = if spec.checked.is_empty() {
+        ""
+    } else {
+        "; it must fit what is really on the board and who is ahead"
+    };
     let mut p = format!(
         "You are playing a game of chess against a human. You play {side}, and it is your move.\n\
          Do not use any tools; just answer.\n\n\
          {}\n\
-         {list_name} (SAN): {}\n\
-         Same moves in UCI: {}\n\n\
+         {moves}\n\
          Strength: aim to play at about {} Elo. {}\n\
          {}\n\n\
+         {memory}\
          Then end your answer with exactly these three lines:\n\
-         MOVE: <your move, copied from the UCI list above>\n\
+         MOVE: <your move, copied from the list above>\n\
          {EVAL_LINE}\n\
-         COMMENT: <{}>\n",
+         COMMENT: <{}{truthful}>\n",
         position_block(pos, spec.movetext, None),
-        legal_san.join(" "),
-        legal_uci.join(" "),
         spec.plan.rating,
         spec.plan.analysis,
         spec.personality.style(),
@@ -148,30 +180,40 @@ pub fn build_prompt(spec: &MoveSpec, feedback: Option<&str>) -> String {
     p
 }
 
-pub fn hint_prompt(pos: &Chess, movetext: &str, opening: Option<&str>) -> String {
+pub fn hint_prompt(pos: &Chess, movetext: &str, opening: Option<&str>, best: &[Sound]) -> String {
     let side = color_name(pos.turn());
-    let legal: Vec<String> = pos.legal_moves().iter().map(uci).collect();
+    let choices = if best.is_empty() {
+        let legal: Vec<String> = pos.legal_moves().iter().map(uci).collect();
+        format!("Legal moves (UCI): {}\n", legal.join(" "))
+    } else {
+        format!(
+            "A move checker looked several turns ahead. These are the best moves, best first, with the \
+             score in pawns from your student's side. Trust them over your own reading of the board:\n{}",
+            checker::describe(pos, best)
+        )
+    };
     format!(
         "You are a friendly chess coach. Your student plays {side} in a game against an AI \
          opponent, and it is your student's move. Do not use any tools; just answer.\n\n\
          {}\n\
-         Legal moves (UCI): {}\n\n\
-         Find the best move for {side}. Then end your answer with exactly these lines:\n\
+         {choices}\n\
+         Pick the best move for {side}. Then end your answer with exactly these lines:\n\
          MOVE: <the move, in UCI from the list above>\n\
          {EVAL_LINE}\n\
          WHY: <two or three short sentences, in plain words, on why this move is good and what \
          to watch out for>\n",
         position_block(pos, movetext, opening),
-        legal.join(" "),
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn chat_prompt(
     pos: &Chess,
     movetext: &str,
     opening: Option<&str>,
     claude_color: Color,
     personality: Personality,
+    memory: &str,
     history: &[(String, String)],
     question: &str,
 ) -> String {
@@ -185,6 +227,10 @@ pub fn chat_prompt(
         personality.voice(),
         position_block(pos, movetext, opening),
     );
+    if !memory.is_empty() {
+        s.push_str(memory);
+        s.push('\n');
+    }
     if !history.is_empty() {
         s.push_str("Earlier in this chat:\n");
         for (q, a) in history.iter().rev().take(6).rev() {
@@ -475,16 +521,20 @@ pub fn think(path: &Path, req: &Request, spec: &MoveSpec, cancel: &AtomicBool) -
             return Err(claude::CANCELLED.into());
         }
     }
-    // Claude never produced an allowed move: play a random one so the game can continue.
+    // Claude never produced an allowed move: play the checker's best one, or a random one, so the
+    // game can continue.
     let mut rng = level::Rng::new(level::time_seed());
-    let mv = spec.allowed[rng.below(spec.allowed.len())];
+    let (mv, kind) = match spec.checked.first() {
+        Some(best) => (best.mv, "the checker's best move"),
+        None => (spec.allowed[rng.below(spec.allowed.len())], "a random move"),
+    };
     Ok(ClaudeMove {
         mv,
         comment: String::new(),
         eval: None,
         raw,
         note: Some(format!(
-            "Claude gave no usable move after 3 tries, so a random move ({}) was played.",
+            "Claude gave no usable move after 3 tries, so {kind} ({}) was played.",
             uci(&mv)
         )),
     })
@@ -508,7 +558,14 @@ pub fn hint(
     at_ply: usize,
     cancel: &AtomicBool,
 ) -> Result<Hint, String> {
-    let raw = ask(path, &hint_prompt(pos, movetext, opening), req, cancel)?;
+    let limits = checker::Check {
+        depth: 5,
+        window: 25,
+        time: Duration::from_millis(2500),
+    };
+    let mut best = checker::check(pos, limits, cancel);
+    best.truncate(6);
+    let raw = ask(path, &hint_prompt(pos, movetext, opening, &best), req, cancel)?;
     let (mv, _) = parse_reply(pos, &raw);
     let mut why = parse_why(&raw);
     if why.is_empty() {
@@ -543,6 +600,8 @@ mod tests {
             plan: &plan,
             personality: Personality::Rival,
             allowed: &allowed,
+            checked: &[],
+            memory: "Your earlier games: none lost.\n",
         };
         build_prompt(&spec, feedback)
     }
@@ -659,6 +718,7 @@ mod tests {
         assert!(p.contains("EVAL:"));
         assert!(p.contains("trash talk"));
         assert!(p.contains("1600 Elo"));
+        assert!(p.contains("none lost.\nUse them the way a regular opponent would"));
         let p = spec_prompt(&pos, "(none — this is the first move)", 100, None);
         assert!(p.contains("first move"));
         assert!(!p.contains("IMPORTANT"));
@@ -668,6 +728,28 @@ mod tests {
         let p = spec_prompt(&pos, "-", 5, None);
         assert!(p.contains("may choose from this turn"));
         assert!(p.contains("beginner"));
+    }
+
+    #[test]
+    fn checked_moves_replace_the_plain_list() {
+        let pos = Chess::default();
+        let plan = level::plan(60);
+        let checked = checker::check(&pos, plan.check.unwrap(), &AtomicBool::new(false));
+        let allowed: Vec<Move> = checked.iter().map(|c| c.mv).collect();
+        let spec = MoveSpec {
+            pos: &pos,
+            movetext: "-",
+            plan: &plan,
+            personality: Personality::Balanced,
+            allowed: &allowed,
+            checked: &checked,
+            memory: "",
+        };
+        let p = build_prompt(&spec, None);
+        assert!(p.contains("- e2e4 (e4): "));
+        assert!(!p.contains("Same moves in UCI"));
+        assert!(p.contains("really on the board and who is ahead>"));
+        assert!(hint_prompt(&pos, "-", None, &checked).contains("- e2e4 (e4): "));
     }
 
     #[test]
@@ -705,7 +787,7 @@ mod tests {
         let (m, _) = parse_reply(&pos, raw);
         assert_eq!(uci(&m.unwrap()), "e2e4");
         assert_eq!(parse_why(raw), "It takes the center. It also frees the bishop.");
-        assert!(hint_prompt(&pos, "-", Some("Italian Game")).contains("Italian Game"));
+        assert!(hint_prompt(&pos, "-", Some("Italian Game"), &[]).contains("Italian Game"));
     }
 
     #[test]
@@ -755,7 +837,17 @@ mod tests {
     fn chat_prompt_includes_history_and_question() {
         let pos = Chess::default();
         let hist = vec![("Hi?".to_string(), "Hello!".to_string())];
-        let p = chat_prompt(&pos, "-", None, Color::Black, Personality::Defensive, &hist, "Why e5?");
+        let p = chat_prompt(
+            &pos,
+            "-",
+            None,
+            Color::Black,
+            Personality::Defensive,
+            "Old games.\n",
+            &hist,
+            "Why e5?",
+        );
+        assert!(p.contains("Old games."));
         assert!(p.contains("Human: Hi?\nYou: Hello!"));
         assert!(p.ends_with("Human: Why e5?\nYou:"));
         assert!(p.contains("You play Black"));

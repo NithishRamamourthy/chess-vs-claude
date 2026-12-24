@@ -1,11 +1,13 @@
 [package]
 name = "chess-vs-claude"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 
 [dependencies]
 eframe = "0.38.0"
 shakmaty = "0.30.3"
+# Local dates for the game history.
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 # Native open/save dialogs for PGN files (Windows only; other platforms paste or drop files).
 [target.'cfg(windows)'.dependencies]
