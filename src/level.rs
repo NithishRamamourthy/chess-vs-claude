@@ -2,7 +2,7 @@
 //!
 //! Each level sets how much "thinking capacity" Claude gets:
 //! - the model (when the model setting is "Auto"),
-//! - the extended-thinking budget passed to the CLI as `MAX_THINKING_TOKENS`,
+//! - how hard the model thinks, passed to the CLI as `CLAUDE_CODE_EFFORT_LEVEL`,
 //! - how hard the prompt asks Claude to analyse, and the playing strength it aims for,
 //! - and at the lowest levels, a random shortlist of legal moves to choose from, so Claude
 //!   misses things the way a beginner does,
@@ -19,6 +19,11 @@ pub const MAX_LEVEL: u8 = 100;
 pub const STEP: u8 = 5;
 pub const DEFAULT_LEVEL: u8 = 50;
 
+/// The exact models behind the names "sonnet" and "opus" in the settings and the level table.
+/// They need Claude Code 2.1.354 or later; older versions get the plain name instead.
+pub const SONNET: &str = "claude-sonnet-5-6";
+pub const OPUS: &str = "claude-opus-5-6";
+
 /// Round any number to a valid level.
 pub fn clamp_level(l: i64) -> u8 {
     let l = l.clamp(MIN_LEVEL as i64, MAX_LEVEL as i64) as u8;
@@ -33,8 +38,8 @@ pub struct LevelPlan {
     pub rating: u32,
     /// Model used when the model setting is "Auto".
     pub model: &'static str,
-    /// Extended-thinking budget in tokens (0 = thinking off).
-    pub thinking_tokens: u32,
+    /// How hard Claude thinks: "low", "medium" or "high".
+    pub effort: &'static str,
     /// Share of the legal moves Claude may choose from (1.0 = all of them).
     pub move_share: f32,
     /// How Claude's moves are checked before it chooses (`None` = not at all).
@@ -55,7 +60,11 @@ pub fn plan(level: u8) -> LevelPlan {
         31..=65 => "sonnet",
         _ => "opus",
     };
-    let thinking_tokens = if level <= 25 { 0 } else { 2000 * (level as u32 - 25) / 5 };
+    let effort = match level {
+        ..=45 => "low",
+        46..=85 => "medium",
+        _ => "high",
+    };
     let move_share = if level < 30 {
         0.25 + (level - 5) as f32 * 0.03
     } else {
@@ -104,7 +113,7 @@ pub fn plan(level: u8) -> LevelPlan {
         level,
         rating,
         model,
-        thinking_tokens,
+        effort,
         move_share,
         check,
         timeout_secs: 240 + 3 * level as u64,
@@ -116,11 +125,6 @@ pub fn plan(level: u8) -> LevelPlan {
 impl LevelPlan {
     /// One line for the UI describing what this level sets.
     pub fn summary(&self) -> String {
-        let thinking = if self.thinking_tokens == 0 {
-            "no extended thinking".to_string()
-        } else {
-            format!("{} thinking tokens", self.thinking_tokens)
-        };
         let share = if self.move_share < 1.0 {
             format!(", picks from {:.0}% of its moves", self.move_share * 100.0)
         } else if let Some(c) = &self.check {
@@ -129,11 +133,11 @@ impl LevelPlan {
             String::new()
         };
         format!(
-            "{} · aims for ~{} Elo · Auto model: {} · {}{}",
+            "{} · aims for ~{} Elo · Auto model: {} · {} thinking{}",
             self.band,
             self.rating,
             model_label(self.model),
-            thinking,
+            self.effort,
             share
         )
     }
@@ -142,8 +146,8 @@ impl LevelPlan {
 pub fn model_label(id: &str) -> &'static str {
     match id {
         "haiku" => "Haiku",
-        "sonnet" => "Sonnet",
-        "opus" => "Opus",
+        "sonnet" | SONNET => "Sonnet 5.6",
+        "opus" | OPUS => "Opus 5.6",
         _ => "CLI default",
     }
 }
@@ -306,11 +310,10 @@ mod tests {
             let (a, b) = (&w[0], &w[1]);
             assert!(b.rating > a.rating);
             assert!(b.timeout_secs > a.timeout_secs);
-            assert!(b.thinking_tokens >= a.thinking_tokens);
             assert!(b.move_share >= a.move_share);
-            // Each step up raises at least one of: thinking budget, share of moves.
+            // Each step up raises at least one of: share of moves, strictness of the checker.
             assert!(
-                b.thinking_tokens > a.thinking_tokens || b.move_share > a.move_share,
+                b.move_share > a.move_share || b.check.map_or(1000, |c| c.window) < a.check.map_or(1000, |c| c.window),
                 "level {} adds nothing over {}",
                 b.level,
                 a.level
@@ -321,9 +324,10 @@ mod tests {
         assert_eq!(plan(35).model, "sonnet");
         assert_eq!(plan(65).model, "sonnet");
         assert_eq!(plan(70).model, "opus");
-        assert_eq!(plan(25).thinking_tokens, 0);
-        assert_eq!(plan(30).thinking_tokens, 2000);
-        assert_eq!(plan(100).thinking_tokens, 30000);
+        assert_eq!(plan(5).effort, "low");
+        assert_eq!(plan(50).effort, "medium");
+        assert_eq!(plan(85).effort, "medium");
+        assert_eq!(plan(90).effort, "high");
         assert!((plan(5).move_share - 0.25).abs() < 1e-6);
         assert_eq!(plan(30).move_share, 1.0);
     }
