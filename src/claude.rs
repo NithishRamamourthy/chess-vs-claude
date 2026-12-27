@@ -2,7 +2,7 @@
 //!
 //! The prompt is written to the CLI's stdin and the answer is read from stdout:
 //! `claude -p [--model <model>]`, with extra environment variables such as
-//! `MAX_THINKING_TOKENS` to set how much Claude thinks before answering.
+//! `CLAUDE_CODE_EFFORT_LEVEL` to set how much Claude thinks before answering.
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 pub struct Request {
     /// `--model` value; empty means the CLI's own default.
     pub model: String,
-    /// Extra environment variables, e.g. `MAX_THINKING_TOKENS`.
+    /// Extra environment variables, e.g. `CLAUDE_CODE_EFFORT_LEVEL`.
     pub envs: Vec<(String, String)>,
     /// How long to wait for an answer before giving up.
     pub timeout: Duration,
