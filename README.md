@@ -75,28 +75,29 @@ isn't signed: click **More info → Run anyway**.
 
 ## Difficulty levels
 
-Difficulty runs from 5 to 100 in steps of 5. Every step up gives Claude more thinking: a
-bigger extended-thinking budget, a stronger model at the higher levels, longer analysis
+Difficulty runs from 5 to 100 in steps of 5. Going up gives Claude a
+stronger model and deeper thinking at the higher levels, longer analysis
 instructions, and (below 30) a wider choice of moves. From level 30 a **move checker** also looks
 2 to 6 turns ahead and rules out moves that lose too much, so Claude doesn't leave pieces hanging.
 The higher the level, the further it looks and the less it lets through. Claude picks from the rest.
 
-| Levels | Band | Model (Auto) | Thinking budget | Other |
+| Levels | Band | Model (Auto) | Thinking | Other |
 |---|---|---|---|---|
-| 5–25 | Beginner | Haiku | none | Claude may only pick from a random part of the legal moves: 25% at level 5, then 40%, 55%, 70% and 85% at 25. Told to play on instinct. |
-| 30 | Club player | Haiku | 2,000 tokens | All legal moves. Told to check for hanging pieces and one-move tactics. |
-| 35–50 | Club player | Sonnet | 4,000 → 10,000 tokens | Same instructions. |
-| 55–65 | Strong club player | Sonnet | 12,000 → 16,000 tokens | Told to compare 2–3 candidate moves and calculate forcing lines. |
-| 70–75 | Strong club player | Opus | 18,000 → 20,000 tokens | Same instructions. |
-| 80–100 | Master | Opus | 22,000 → 30,000 tokens | Told to play at full strength and calculate deeply. |
+| 5–25 | Beginner | Haiku | low | Claude may only pick from a random part of the legal moves: 25% at level 5, then 40%, 55%, 70% and 85% at 25. Told to play on instinct. |
+| 30 | Club player | Haiku | low | Told to check for hanging pieces and one-move tactics. |
+| 35–50 | Club player | Sonnet 5.6 | low, medium at 50 | Same instructions. |
+| 55–65 | Strong club player | Sonnet 5.6 | medium | Told to compare 2–3 candidate moves and calculate forcing lines. |
+| 70–75 | Strong club player | Opus 5.6 | medium | Same instructions. |
+| 80–100 | Master | Opus 5.6 | medium, high from 90 | Told to play at full strength and calculate deeply. |
 
-From level 30 the thinking budget goes up by 2,000 tokens with each step. It is passed to the
-CLI as `MAX_THINKING_TOKENS`; if your CLI version refuses it, the game retries without it. Claude
+Thinking is Claude Code's effort level, passed as `CLAUDE_CODE_EFFORT_LEVEL`. Sonnet 5.6 and Opus 5.6
+need Claude Code 2.1.354 or later (`claude update`). With an older version the game falls back to the
+newest Sonnet or Opus that version knows. Claude
 is also asked to aim for a rating of about 400 + 24 × level (520 at level 5, 1600 at level 50,
 2800 at level 100). That's a target in the prompt, not a measured strength.
 
-In **Settings** you can override the model for Claude's moves (Auto, CLI default, Haiku, Sonnet
-or Opus) and pick the model for hints, chat and reviews (Auto uses Sonnet).
+In **Settings** you can override the model for Claude's moves (Auto, CLI default, Haiku, Sonnet 5.6
+or Opus 5.6) and pick the model for hints, chat and reviews (Auto uses Sonnet 5.6).
 
 ## How Claude picks a move
 

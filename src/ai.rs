@@ -14,22 +14,36 @@ use crate::claude::{self, Request};
 use crate::game::{Eval, color_name, uci};
 use crate::level::{self, LevelPlan, Personality};
 
-pub const THINKING_ENV: &str = "MAX_THINKING_TOKENS";
+/// How hard Claude thinks. Current models ignore the older `MAX_THINKING_TOKENS`.
+pub const EFFORT_ENV: &str = "CLAUDE_CODE_EFFORT_LEVEL";
 
-/// Call the CLI. If it fails while a thinking budget was set (for example an older CLI that
-/// rejects it), try once more without the budget.
+/// The model to ask for by its exact name.
+fn exact_model(name: &str) -> &str {
+    match name {
+        "sonnet" => level::SONNET,
+        "opus" => level::OPUS,
+        other => other,
+    }
+}
+
+/// Call the CLI. If it fails with an exact model name (an older CLI, or a plan without that model),
+/// try once more with the plain name, which means the newest version that CLI knows.
 pub fn ask(path: &Path, prompt: &str, req: &Request, cancel: &AtomicBool) -> Result<String, String> {
+    let plain = match req.model.as_str() {
+        level::SONNET => "sonnet",
+        level::OPUS => "opus",
+        _ => return claude::ask(path, prompt, req, cancel),
+    };
     match claude::ask(path, prompt, req, cancel) {
-        Err(e) if e.starts_with(claude::EXITED) && req.envs.iter().any(|(k, _)| k == THINKING_ENV) => {
-            let mut plain = req.clone();
-            plain.envs.retain(|(k, _)| k != THINKING_ENV);
-            claude::ask(path, prompt, &plain, cancel)
+        Err(e) if e.starts_with(claude::EXITED) => {
+            let model = plain.to_string();
+            claude::ask(path, prompt, &Request { model, ..req.clone() }, cancel)
         }
         r => r,
     }
 }
 
-/// Build the CLI request for a level: model, thinking budget and timeout.
+/// Build the CLI request for a level: model, thinking effort and timeout.
 /// `model_setting` is "auto" (by level), "" (CLI default) or a model name.
 pub fn request_for(plan: &LevelPlan, model_setting: &str) -> Request {
     let model = if model_setting == "auto" {
@@ -38,8 +52,8 @@ pub fn request_for(plan: &LevelPlan, model_setting: &str) -> Request {
         model_setting.to_string()
     };
     Request {
-        model,
-        envs: vec![(THINKING_ENV.into(), plan.thinking_tokens.to_string())],
+        model: exact_model(&model).to_string(),
+        envs: vec![(EFFORT_ENV.into(), plan.effort.to_string())],
         timeout: Duration::from_secs(plan.timeout_secs),
     }
 }
@@ -52,8 +66,8 @@ pub fn coach_request(model_setting: &str) -> Request {
         model_setting.to_string()
     };
     Request {
-        model,
-        envs: vec![(THINKING_ENV.into(), "8000".into())],
+        model: exact_model(&model).to_string(),
+        envs: vec![(EFFORT_ENV.into(), "medium".into())],
         timeout: Duration::from_secs(360),
     }
 }
@@ -818,19 +832,34 @@ mod tests {
         assert_eq!(locate_move("2. Nf3", 1, &sans2), Some(1));
     }
 
+    /// A stand-in CLI that only knows the plain model names, like an older Claude Code.
+    #[cfg(unix)]
+    #[test]
+    fn older_cli_gets_the_plain_model_name() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::env::temp_dir().join(format!("cvc-old-cli-{}.sh", std::process::id()));
+        let script = "#!/bin/sh\ncat >/dev/null\ncase \"$3\" in claude-*) echo unknown model >&2; exit 1;; esac\necho \"$3 $CLAUDE_CODE_EFFORT_LEVEL\"\n";
+        std::fs::write(&path, script).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let req = request_for(&level::plan(100), "auto");
+        let out = ask(&path, "hi", &req, &AtomicBool::new(false));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(out.unwrap().trim(), "opus high");
+    }
+
     #[test]
     fn request_follows_level_and_model_setting() {
         let r = request_for(&level::plan(100), "auto");
-        assert_eq!(r.model, "opus");
-        assert!(r.envs.contains(&(THINKING_ENV.to_string(), "30000".to_string())));
+        assert_eq!(r.model, "claude-opus-5-6");
+        assert!(r.envs.contains(&(EFFORT_ENV.to_string(), "high".to_string())));
         let r = request_for(&level::plan(5), "auto");
         assert_eq!(r.model, "haiku");
-        assert!(r.envs.contains(&(THINKING_ENV.to_string(), "0".to_string())));
+        assert!(r.envs.contains(&(EFFORT_ENV.to_string(), "low".to_string())));
         let r = request_for(&level::plan(5), "sonnet");
-        assert_eq!(r.model, "sonnet");
+        assert_eq!(r.model, "claude-sonnet-5-6");
         let r = request_for(&level::plan(5), "");
         assert_eq!(r.model, "");
-        assert_eq!(coach_request("auto").model, "sonnet");
+        assert_eq!(coach_request("auto").model, "claude-sonnet-5-6");
     }
 
     #[test]
