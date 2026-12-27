@@ -81,15 +81,15 @@ const MOVE_MODELS: &[(&str, &str)] = &[
     ("auto", "Auto (by difficulty)"),
     ("", "CLI default"),
     ("haiku", "Haiku"),
-    ("sonnet", "Sonnet"),
-    ("opus", "Opus"),
+    ("sonnet", "Sonnet 5.6"),
+    ("opus", "Opus 5.6"),
 ];
 const COACH_MODELS: &[(&str, &str)] = &[
-    ("auto", "Auto (Sonnet)"),
+    ("auto", "Auto (Sonnet 5.6)"),
     ("", "CLI default"),
     ("haiku", "Haiku"),
-    ("sonnet", "Sonnet"),
-    ("opus", "Opus"),
+    ("sonnet", "Sonnet 5.6"),
+    ("opus", "Opus 5.6"),
 ];
 
 const NOT_SAVED: (u64, usize, bool, bool) = (u64::MAX, 0, false, false);
@@ -2404,11 +2404,7 @@ impl ChessApp {
                 "{} s · {} · {}",
                 job.started.elapsed().as_secs(),
                 level::model_label(&ai::request_for(&plan, &self.settings.model).model),
-                if plan.thinking_tokens > 0 {
-                    format!("{} thinking tokens", plan.thinking_tokens)
-                } else {
-                    "no extended thinking".into()
-                }
+                format_args!("{} thinking", plan.effort)
             ));
         }
         if let Some(err) = self.claude_error.clone() {
@@ -2905,7 +2901,7 @@ impl ChessApp {
                         ui.selectable_value(&mut self.settings.model, id.to_string(), *name);
                     }
                 });
-            ui.weak("Auto picks Haiku up to level 30, Sonnet for 35–65 and Opus from 70.");
+            ui.weak("Auto picks Haiku up to level 30, Sonnet 5.6 for 35–65 and Opus 5.6 from 70.");
             let current = COACH_MODELS
                 .iter()
                 .find(|(id, _)| *id == self.settings.coach_model)
