@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Chess vs Claude</title>
-<meta name="claude:search" content="A chess game against Claude on a wooden board, with a difficulty slider from 5 to 100 where higher levels give Claude more thinking. It has hints with arrows, a chat about the position, a post-game review, an evaluation bar, opponent personalities, clocks, a replay viewer, a position editor, opening names and win, loss and draw stats per level. Also known as a chess app, chess AI opponent or chess trainer.">
+<meta name="claude:search" content="A chess game against Claude on a wooden board, with a difficulty slider from 5 to 100 where higher levels give Claude more thinking. It has hints with arrows, a chat about the position, a post-game review, an evaluation bar, opponent personalities, clocks, a saved history of every game with move-by-move replay, a way to play on from any earlier position, a position editor, opening names and win, loss and draw stats per level. Also known as a chess app, chess AI opponent or chess trainer.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;600;800&family=Archivo+Black&display=swap" rel="stylesheet">
@@ -78,13 +78,15 @@ background:linear-gradient(145deg,var(--wood1),var(--wood2));box-shadow:0 18px 4
 .banner h2{margin:0 0 4px;font:400 26px/1.1 "Archivo Black",sans-serif}
 .banner p{margin:0 0 10px}
 .banner .row{justify-content:center;flex-wrap:wrap}
+.banner button{background:#fff;color:#2b190d;border-color:#d9cebf}
+.banner button.main{background:var(--accent);color:#fff;border-color:var(--accent)}
 .viewing{position:absolute;top:6px;left:50%;transform:translateX(-50%);z-index:6;background:rgba(20,12,6,.85);color:#fff;border-radius:20px;padding:4px 6px 4px 12px;font-size:14px;display:flex;gap:8px;align-items:center;white-space:nowrap}
 .viewing button{min-height:32px;font-size:13px;background:#fff;color:#2b190d;border:0}
 .controls{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;width:100%;max-width:min(640px,calc(100dvh - 210px));min-width:min(100%,300px)}
 .controls .grow{flex:1 1 auto}
 .panel{background:var(--panel);border:1px solid var(--line);border-radius:16px;overflow:hidden}
 .tabs{display:flex;overflow-x:auto;border-bottom:1px solid var(--line)}
-.tabs button{flex:1 0 auto;border:0;border-radius:0;background:none;border-bottom:3px solid transparent;font-size:15px}
+.tabs button{flex:1 0 auto;padding:0 9px;border:0;border-radius:0;background:none;border-bottom:3px solid transparent;font-size:15px}
 .tabs button[aria-selected=true]{border-bottom-color:var(--accent);color:var(--accent)}
 .pane{padding:14px 16px 16px;display:none}
 .pane.on{display:block}
@@ -92,6 +94,8 @@ background:linear-gradient(145deg,var(--wood1),var(--wood2));box-shadow:0 18px 4
 .sub{color:var(--soft);font-size:14px;margin:0}
 .says{margin:10px 0;padding:10px 12px;border-left:4px solid var(--accent);background:light-dark(#fff3ea,#2d1f15);border-radius:0 10px 10px 0;font-size:15px}
 .says:empty{display:none}
+.tag.mid{background:var(--line);color:var(--ink)}
+.hist .sub{font-size:14px}
 .hintbox{margin:10px 0;padding:10px 12px;border-radius:10px;background:light-dark(#eef6ff,#14243a);font-size:15px}
 .hintbox:empty{display:none}
 .moves{display:grid;grid-template-columns:3em 1fr 1fr;max-height:260px;overflow:auto;border:1px solid var(--line);border-radius:10px;margin:10px 0;font-size:15px}
@@ -180,6 +184,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin
       <button id="bPrev" aria-label="Previous move" class="small">&lt;</button>
       <button id="bNext" aria-label="Next move" class="small">&gt;</button>
       <button id="bEnd" aria-label="Latest move" class="small">&gt;|</button>
+      <button id="bFrom" class="small main grow" hidden>Play from here</button>
       <button id="bFlip" class="small">Flip</button>
       <button id="bHint" class="small grow">Hint</button>
       <button id="bUndo" class="small">Undo</button>
@@ -190,6 +195,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin
   <section class="panel" aria-label="Game panel">
     <div class="tabs" role="tablist">
       <button role="tab" id="t-game" aria-selected="true" data-p="game">Game</button>
+      <button role="tab" id="t-history" aria-selected="false" data-p="history">History</button>
       <button role="tab" id="t-chat" aria-selected="false" data-p="chat">Chat</button>
       <button role="tab" id="t-review" aria-selected="false" data-p="review">Review</button>
       <button role="tab" id="t-stats" aria-selected="false" data-p="stats">Stats</button>
@@ -210,8 +216,11 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin
         <button class="small" id="bPaste">Paste PGN or FEN</button>
       </div>
     </div>
+    <div class="pane" id="p-history">
+      <div id="historyBody"></div>
+    </div>
     <div class="pane" id="p-chat">
-      <p class="sub">Ask Claude about the position. It sees the board and the moves so far.</p>
+      <p class="sub">Ask Claude about the position. It sees the board, the moves so far and your recent games.</p>
       <div class="msgs" id="msgs" aria-live="polite"></div>
       <form class="chatrow" id="chatForm">
         <label class="sr" for="chatIn">Message to Claude</label>
@@ -233,6 +242,7 @@ dialog .foot{display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap;margin
       <label class="check"><input type="checkbox" id="setCoords"> Show coordinates</label>
       <label class="check"><input type="checkbox" id="setAnim"> Animate moves</label>
       <label class="check"><input type="checkbox" id="setResume"> Resume my last game when I come back</label>
+      <label class="check"><input type="checkbox" id="setMemory"> Claude remembers my past games</label>
       <p class="sub" id="storeNote"></p>
     </div>
   </section>
@@ -3716,6 +3726,8 @@ const PERS = {
 };
 
 /* How each level plays: rating target, how Claude is asked, and how much it thinks. */
+// named models; if someone's plan lacks one, the page's usual model for that tier answers
+const SONNET = 'claude-sonnet-5-6', OPUS = 'claude-opus-5-6';
 function plan(level) {
   level = Math.max(5, Math.min(100, Math.round(level / 5) * 5));
   const rating = 400 + 24 * level;
@@ -3726,21 +3738,27 @@ function plan(level) {
   else { band = 'Master'; analysis = "Play at full strength, like a master. Think carefully: list the candidate moves, calculate the forcing lines deeply, check your opponent's best replies to each, and weigh long-term plans (king safety, pawn structure, piece activity) before you choose."; }
   let tier, effort, thinking;
   if (level <= 25) { tier = 'quick'; effort = null; thinking = 'answers at once, no thinking'; }
-  else if (level <= 45) { tier = 'default'; effort = 'low'; thinking = 'everyday model, light thinking'; }
-  else if (level <= 65) { tier = 'default'; effort = 'medium'; thinking = 'everyday model, medium thinking'; }
-  else if (level <= 85) { tier = 'complex'; effort = 'medium'; thinking = 'most capable model, medium thinking'; }
-  else { tier = 'complex'; effort = 'high'; thinking = 'most capable model, deepest thinking'; }
+  else if (level <= 45) { tier = 'default'; effort = 'low'; thinking = 'uses Sonnet 5.6, light thinking'; }
+  else if (level <= 65) { tier = 'default'; effort = 'medium'; thinking = 'uses Sonnet 5.6, medium thinking'; }
+  else if (level <= 85) { tier = 'complex'; effort = 'medium'; thinking = 'uses Opus 5.6, medium thinking'; }
+  else { tier = 'complex'; effort = 'high'; thinking = 'uses Opus 5.6, deepest thinking'; }
   const share = level < 30 ? 0.25 + (level - 5) * 0.03 : 1;
-  return { level, rating, band, analysis, tier, effort, thinking, share };
+  // from level 30 up, moves that lose too much are ruled out before Claude chooses
+  const check = level < 30 ? null : {
+    depth: level < 45 ? 2 : level < 60 ? 3 : level < 80 ? 4 : level < 95 ? 5 : 6,
+    window: Math.round(level <= 60 ? 200 - (level - 30) * 14 / 3 : 60 - (level - 60) * 1.2), ms: level < 80 ? 1500 : 3000
+  };
+  return { level, rating, band, analysis, tier, effort, thinking, share, check };
 }
 function levelSummary(l) {
   const p = plan(l);
   const pick = p.share < 1 ? ` Picks from ${Math.round(p.share * 100)}% of the legal moves, chosen at random each turn.` : '';
-  return `About ${p.rating} Elo. Claude ${p.thinking}.${pick}`;
+  const chk = p.check ? ` Its moves are checked ${p.check.depth} turns ahead so it doesn't give pieces away.` : '';
+  return `Aims for about ${p.rating} Elo. Claude ${p.thinking}.${pick}${chk}`;
 }
 
 /* ---------- state ---------- */
-const defaults = { theme: 0, sound: true, legal: true, coords: true, anim: true, resume: true, side: 'w', level: 40, pers: 'balanced', tc: 0, claudeClock: false };
+const defaults = { theme: 0, sound: true, legal: true, coords: true, anim: true, resume: true, memory: true, side: 'w', level: 40, pers: 'balanced', tc: 0, claudeClock: false };
 let settings = { ...defaults };
 let stats = {};                 // level -> {w,l,d}
 let S = null;                   // the game
@@ -3762,7 +3780,7 @@ function newGameState(opts) {
     id: Date.now() + '-' + Math.random().toString(36).slice(2, 7),
     startFen: opts.startFen || START, moves: [], human: opts.human, level: opts.level, pers: opts.pers,
     tc: opts.tc, claudeClock: !!opts.claudeClock, clock: tc[1] ? { w: tc[1] * 1000, b: tc[1] * 1000, inc: tc[2] * 1000, runningSince: 0 } : null,
-    result: null, claudeSays: '', evalv: null, hint: null, chat: [], review: null, counted: false,
+    result: null, claudeSays: '', evalv: null, hint: null, chat: [], review: null, counted: false, loaded: false,
     date: localDate()
   };
 }
@@ -3793,6 +3811,146 @@ async function initStore() {
     if (db && user) { store.uid = await user.id(); if (store.uid) { store.db = db; store.mode = 'db'; } }
   } catch { }
 }
+
+/* ---------- game history: every game you play, kept as its own record ---------- */
+const hist = { map: new Map(), pending: new Set(), state: 'loading', localOnly: false, timer: 0, flushing: false };
+const histInfo = new WeakMap();
+const histPath = () => `data/users/${store.uid}/lists/games`;
+const histLocalKey = () => 'games-' + (store.uid || 'local');
+function histPersist() {
+  // with an account, this browser only holds games that haven't reached it yet
+  lsSet(histLocalKey(), [...hist.map.values()].filter(r => !store.db || hist.pending.has(r.id)));
+}
+function packGame() {
+  return JSON.stringify({
+    id: S.id, date: S.date, startFen: S.startFen, human: S.human, level: S.level, pers: S.pers, tc: S.tc, claudeClock: S.claudeClock,
+    moves: S.moves.map(m => ({ u: m.lan, say: m.say || undefined, ev: m.ev || undefined, clk: m.clockAfter || undefined })),
+    from: S.from || undefined, result: S.result, claudeSays: S.claudeSays, evalv: S.evalv, chat: S.chat.filter(c => c.a).slice(-40),
+    review: S.review && !S.review.pending && !S.review.error ? S.review : null, counted: S.counted,
+    clock: S.clock ? { w: liveClock('w'), b: liveClock('b') } : null
+  });
+}
+function unpackGame(rec) {
+  const g = JSON.parse(rec.json), c = new Chess(g.startFen), tc = TCS[g.tc] || TCS[0];
+  g.moves = g.moves.map(x => {
+    const m = c.move({ from: x.u.slice(0, 2), to: x.u.slice(2, 4), promotion: x.u[4] });
+    return { from: m.from, to: m.to, promotion: m.promotion, san: m.san, lan: m.lan, color: m.color, piece: m.piece, captured: m.captured || null, by: m.color === g.human ? 'human' : 'claude', clockAfter: x.clk || null, say: x.say, ev: x.ev };
+  });
+  if (g.clock) g.clock = { ...g.clock, inc: tc[2] * 1000, runningSince: 0 };
+  return g;
+}
+function archive() {
+  if (!S || S.loaded || !S.moves.some(m => m.color === S.human)) return;
+  const json = packGame(), old = hist.map.get(S.id);
+  if (old && old.json === json) return;
+  hist.map.set(S.id, { id: S.id, started: parseInt(S.id) || Date.now(), at: Date.now(), json, pgn: pgnText() });
+  hist.pending.add(S.id);
+  histPersist(); drawHistory();
+  clearTimeout(hist.timer); hist.timer = setTimeout(histFlush, 800);
+}
+/* saves a game that isn't on the board (the one left over from last time) */
+function archiveSaved(g) {
+  const keep = [S, G, fens, flipped];
+  try { if (restoreGame(g)) archive(); } catch { } finally { [S, G, fens, flipped] = keep; }
+  drawHistory();
+}
+async function histFlush() {
+  if (!store.db || hist.flushing || hist.state === 'loading') return;
+  hist.flushing = true;
+  let failed = false;
+  for (const id of [...hist.pending]) {
+    const rec = hist.map.get(id);
+    if (!rec) { hist.pending.delete(id); continue; }
+    try { await store.db.doc(histPath() + '/' + id).set(rec); if (hist.map.get(id) === rec) hist.pending.delete(id); }
+    catch { failed = true; break; }
+  }
+  hist.flushing = false;
+  if (hist.localOnly !== failed) { hist.localOnly = failed; drawHistory(); }
+  histPersist();
+  if (hist.pending.size && !failed) { clearTimeout(hist.timer); hist.timer = setTimeout(histFlush, 800); }
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden) histFlush(); });
+async function histLoad() {
+  hist.state = 'loading'; drawHistory();
+  const local = [...(lsGet('games-local') || []), ...(store.uid ? lsGet(histLocalKey()) || [] : [])];
+  for (const r of local) { const cur = hist.map.get(r.id); if (!cur || r.at > cur.at) hist.map.set(r.id, r); if (store.db) hist.pending.add(r.id); }
+  if (!store.db) { hist.state = 'ready'; drawHistory(); return; }
+  const slow = setTimeout(() => { if (hist.state === 'loading') { hist.state = 'error'; drawHistory(); } }, 10000);
+  try {
+    const snap = await store.db.collection(histPath()).orderBy('started', 'desc').limit(1000).get();
+    for (const d of snap.docs) {
+      const r = d.data(), cur = hist.map.get(r.id);
+      if (!cur || cur.json === r.json || r.at > cur.at) { hist.map.set(r.id, r); hist.pending.delete(r.id); }
+    }
+    hist.state = 'ready';
+  } catch { hist.state = 'error'; }
+  clearTimeout(slow);
+  histPersist();
+  if (local.length) try { localStorage.removeItem('cvc-games-local'); } catch { }
+  drawHistory(); histFlush();
+}
+function gameInfo(rec) {
+  let i = histInfo.get(rec); if (i) return i;
+  const g = JSON.parse(rec.json), cut = rec.pgn.indexOf('\n\n');
+  const tag = k => (rec.pgn.slice(0, cut).match(new RegExp(`\\[${k} "([^"]*)"\\]`)) || [])[1] || '';
+  const r = g.result, out = !r ? 'open' : !r.winner ? 'draw' : r.winner === g.human ? 'won' : 'lost';
+  i = { out, reason: r?.reason || '', human: g.human, level: g.level, pers: g.pers, n: Math.ceil(g.moves.length / 2), plies: g.moves.length, from: g.from, opening: tag('Opening') || (g.startFen === START ? 'No named opening' : 'Set-up position'),
+    text: rec.pgn.slice(cut + 2).trim(), mistakes: (g.review?.mistakes || []).map(m => `${m.label} (${m.why})`) };
+  histInfo.set(rec, i); return i;
+}
+function histList() { return [...hist.map.values()].sort((a, b) => b.started - a.started); }
+/* what Claude is told about your earlier games */
+function memoryBlock(full) {
+  if (!settings.memory) return '';
+  const list = histList().filter(r => r.id !== S.id && gameInfo(r).plies >= 4).slice(0, full ? 5 : 8);
+  if (!list.length) return '';
+  const rows = list.map(r => {
+    const i = gameInfo(r), text = full ? i.text : i.text.split(' ').slice(0, 18).join(' ') + (i.plies > 12 ? ' …' : '');
+    return `- ${new Date(r.started).toDateString()}: human played ${colorName(i.human)} against you at level ${i.level}; ${({ won: 'the human won', lost: 'you won', draw: 'draw', open: 'not finished' })[i.out]}${i.reason ? ` (${i.reason.replace(/^You resigned/, 'the human resigned').replace(/^Your time/, "the human's time")})` : ''} after ${i.n} moves; ${i.opening}. ${full ? 'Moves' : 'Opening moves'}: ${text}` + (i.mistakes.length ? ` Human's mistakes noted in review: ${i.mistakes.join('; ')}` : '');
+  });
+  return `\nYour earlier games against this same human, newest first:\n${rows.join('\n')}\n`;
+}
+function openGame(id) {
+  const rec = hist.map.get(id); if (!rec) return;
+  let g; try { g = unpackGame(rec); } catch { toast("Couldn't open that game."); return; }
+  cancelJob(); chatJob?.abort();
+  if (!restoreGame(g)) { toast("Couldn't open that game."); return; }
+  $('claudeErr').innerHTML = '';
+  S.bannerClosed = true; S.reopened = !!S.result; selected = null; view = S.result ? 0 : null;
+  drawAll(); tab('game');
+  if (S.result) toast('Step through it with the arrows, or tap any move.');
+  else if (G.turn() === claudeColor()) showContinue(); else startClock();
+}
+function deleteGame(id) {
+  confirmBox("Delete this game from your history? This can't be undone.", async () => {
+    try { if (store.db && !hist.localOnly) await store.db.doc(histPath() + '/' + id).delete(); }
+    catch { toast("Couldn't delete that game. Try again."); return; }
+    hist.map.delete(id); hist.pending.delete(id); histPersist();
+    if (S.id === id) { S.loaded = true; save(); }
+    drawHistory();
+  });
+}
+function drawHistory() {
+  const el = $('historyBody'), list = histList();
+  const note = hist.state === 'loading' ? 'Loading your games…' : hist.state === 'error' ? "Your saved games can't be reached right now. New games are kept in this browser until they can." :
+    !list.length ? 'Every game you play is saved here, move by move. Make your first move to start one.' :
+      `${list.length} game${list.length === 1 ? '' : 's'}, saved ${store.db && !hist.localOnly ? 'to your Claude account, private to you' : 'in this browser only'}.`;
+  const label = { won: 'Won', lost: 'Lost', draw: 'Draw', open: 'Unfinished' };
+  el.innerHTML = `<p class="sub">${esc(note)}</p>` + (hist.state === 'error' ? '<div class="btns" style="margin-top:10px"><button type="button" class="small" data-a="reload">Try again</button></div>' : '') +
+    `<ul class="rv hist">${list.map(r => {
+      const i = gameInfo(r), here = S && r.id === S.id;
+      return `<li data-id="${esc(r.id)}"><div><span class="tag ${({ won: 'best', lost: 'bad' })[i.out] || 'mid'}">${label[i.out]}</span>${here ? ' <span class="sub">on the board</span>' : ''}<br><b>${esc(i.opening)}</b><br><span class="sub">${new Date(r.started).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })} · ${colorName(i.human)} · Level ${+i.level} · ${i.n} move${i.n === 1 ? '' : 's'}${i.from ? ` · second try from move ${Math.ceil(i.from / 2)}` : ''}</span>
+      <div class="btns" style="margin-top:6px"><button type="button" class="small" data-a="open">${i.out === 'open' ? 'Continue' : 'Replay'}</button><button type="button" class="small" data-a="pgn">Copy PGN</button><button type="button" class="small" data-a="del">Delete</button></div></div></li>`;
+    }).join('')}</ul>` + (list.length > 1 ? '<div class="btns"><button type="button" class="small" data-a="all">Copy all games as PGN</button></div>' : '');
+}
+$('historyBody').onclick = e => {
+  const a = e.target.dataset.a, id = e.target.closest('li')?.dataset.id; if (!a) return;
+  if (a === 'open') openGame(id);
+  if (a === 'pgn') copyText(hist.map.get(id).pgn, 'PGN');
+  if (a === 'del') deleteGame(id);
+  if (a === 'all') copyText(histList().map(r => r.pgn).join('\n'), 'All games');
+  if (a === 'reload') histLoad();
+};
 
 /* ---------- helpers ---------- */
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -3901,6 +4059,8 @@ function drawArrows() {
 
 function drawOverlay() {
   boardEl.querySelectorAll('.banner,.viewing').forEach(e => e.remove());
+  // also offered at the end of a game that was resigned or lost on time, since that position can still be played
+  $('bFrom').hidden = view === null && !(S.result && !G.isGameOver());
   if (view !== null && view !== plies()) {
     const v = document.createElement('div'); v.className = 'viewing';
     v.innerHTML = `<span></span><button type="button">Back to game</button>`;
@@ -3957,7 +4117,7 @@ function drawBars() {
   const who = c => c === S.human ? 'you' : 'claude';
   $('pbarTop').innerHTML = pbarHTML(topColor, who(topColor));
   $('pbarBottom').innerHTML = pbarHTML(bottomColor, who(bottomColor));
-  $('bubble').textContent = S.claudeSays && who(topColor) === 'claude' ? S.claudeSays : '';
+  drawBubble();
   drawCaps();
   tickClocks();
 }
@@ -4011,13 +4171,23 @@ function evalShare(ev) {
   return 1 / (1 + Math.exp(-0.55 * ev.pawns));
 }
 function evalLabel(ev) { if (!ev) return ''; if (ev.mate != null) return (ev.mate > 0 ? 'White' : 'Black') + ' has mate in ' + Math.abs(ev.mate); const p = ev.pawns; return Math.abs(p) < .3 ? 'About equal' : `${p > 0 ? 'White' : 'Black'} is ahead by ${Math.abs(p).toFixed(1)}`; }
+function claudeAt(key, live) {
+  if (view === null) return live;
+  for (let i = view - 1; i >= 0; i--) if (S.moves[i].color !== S.human) return S.moves[i][key] ?? null;
+  return null;
+}
+function drawBubble() {
+  const say = claudeAt('say', S.claudeSays);
+  $('bubble').textContent = say && !flipped === (S.human === 'w') ? say : '';
+  $('says').textContent = say ? 'Claude: ' + say : '';
+}
 function drawEval() {
-  const share = evalShare(S.evalv);          // White's share
+  const ev = claudeAt('ev', S.evalv), share = evalShare(ev);          // White's share
   const bottomWhite = !flipped;
   $('evalBottom').style.height = (bottomWhite ? share : 1 - share) * 100 + '%';
   $('evalBottom').style.background = bottomWhite ? '#f4f1ea' : '#2b2b2b';
   $('evalbar').style.background = bottomWhite ? '#2b2b2b' : '#f4f1ea';
-  $('evaltext').textContent = S.evalv ? `Claude's read: ${evalLabel(S.evalv)}` : '';
+  $('evaltext').textContent = ev ? `Claude's read: ${evalLabel(ev)}` : '';
 }
 
 /* ---------- side panel ---------- */
@@ -4032,7 +4202,7 @@ function drawPanel() {
   $('status').textContent = st;
   const o = openingFor();
   $('opening').textContent = o ? `${o.eco} · ${o.name}` : (S.startFen === START ? 'Starting position' : 'Set-up position');
-  $('says').textContent = S.claudeSays ? 'Claude: ' + S.claudeSays : '';
+  drawBubble();
   $('hintbox').textContent = S.hint && S.hint.ply === plies() && !isOver() ? `Hint: ${S.hint.san}. ${S.hint.why}` : (S.hint?.pending ? 'Claude is looking for a good move for you…' : '');
   drawEval();
   // moves
@@ -4059,14 +4229,15 @@ $('moves').onclick = e => { const p = e.target.dataset.ply; if (p) goTo(+p === p
 function drawAll() { drawBoard(); drawBars(); drawPanel(); drawChat(); drawReview(); drawStats(); save(); }
 
 /* ---------- game flow ---------- */
-function play(m, by) {
+function play(m, by, extra) {
   const before = G.fen();
   let res;
   try { res = G.move({ from: m.from, to: m.to, promotion: m.promotion }); } catch { return false; }
   const mover = res.color;
   stopClockFor(mover);
   if (S.clock && (mover === S.human || S.claudeClock)) S.clock[mover] += S.clock.inc;
-  S.moves.push({ from: res.from, to: res.to, promotion: res.promotion, san: res.san, lan: res.lan, color: res.color, piece: res.piece, captured: res.captured || null, by, clockAfter: S.clock ? { w: S.clock.w, b: S.clock.b } : null });
+  S.moves.push({ from: res.from, to: res.to, promotion: res.promotion, san: res.san, lan: res.lan, color: res.color, piece: res.piece, captured: res.captured || null, by, clockAfter: S.clock ? { w: S.clock.w, b: S.clock.b } : null, ...extra });
+  if (by === 'human') S.loaded = false;
   fens.push(G.fen());
   view = null; selected = null;
   if (by === 'human') { S.hint = null; }
@@ -4113,6 +4284,7 @@ function undo() {
   if (!S.moves.some(m => m.color === S.human)) return;
   cancelJob();
   S.result = null;
+  if (S.reopened) { S.reopened = false; S.id = newGameState(S).id; S.loaded = true; S.review = null; }   // the saved game stays as it was
   // take back Claude's reply (if any) and your last move, so it's your turn again
   while (S.moves.length) { const m = S.moves.pop(); if (m.color === S.human) break; }
   rebuild();
@@ -4125,6 +4297,19 @@ function undo() {
 }
 function resign() {
   confirmBox('Resign this game? It counts as a loss at this level.', () => endGame({ winner: claudeColor(), reason: 'You resigned.' }, 'Resignation'));
+}
+/* Play on from an earlier position. It becomes a game of its own, so the one you were looking at stays as it is. */
+function playFrom(n) {
+  const old = S, kept = !old.loaded, moves = old.moves.slice(0, n), last = moves[n - 1];
+  save(); cancelJob(); chatJob?.abort();
+  const said = moves.findLast(m => m.color !== old.human);
+  S = { ...newGameState(old), moves, loaded: true, counted: true, from: n || undefined, claudeSays: said?.say || '', evalv: said?.ev || null };   // a second try doesn't count in the stats
+  view = null; selected = null; $('claudeErr').innerHTML = '';
+  rebuild();
+  if (S.clock && last?.clockAfter) { S.clock.w = last.clockAfter.w; S.clock.b = last.clockAfter.b; }
+  startClock(); drawAll(); tab('game');
+  toast(kept ? 'Playing from here. The original game is still in History.' : 'Playing from here.');
+  if (G.turn() === claudeColor()) claudeMove();
 }
 function goTo(p) {
   if (p !== null) p = Math.max(0, Math.min(plies(), p));
@@ -4193,6 +4378,200 @@ function askPromo(from, to) {
 $('promoBtns').onclick = e => { const b = e.target.closest('button'); if (!b || !pendingPromo) return; const m = { ...pendingPromo, promotion: b.dataset.t }; pendingPromo = null; $('dPromo').close(); play(m, 'human'); };
 $('promoCancel').onclick = () => { pendingPromo = null; $('dPromo').close(); selected = null; drawBoard(); };
 
+/* ---------- move checker: looks a few moves ahead so Claude can't simply leave a piece hanging ---------- */
+/* Self-contained, so it can also run in a worker. Returns {depth, moves:[{lan, score, line}]}, best first, scores in
+   hundredths of a pawn for the side to move; only moves within `window` of the best one are listed. */
+function moveChecker() {
+  const V = [0, 100, 320, 330, 500, 950, 0], MATE = 30000, FL = 'abcdefgh';
+  const N = [-33, -31, -18, -14, 14, 18, 31, 33], K = [-17, -16, -15, -1, 1, 15, 16, 17], B = [-17, -15, 15, 17], R = [-16, -1, 1, 16];
+  // square 0 = a1; pieces 1..6 = P N B R Q K, negative = Black
+  let b, side, castle, ep, kings, hist, nodes, deadline, killers, stopped;
+  const name = s => FL[s & 7] + ((s >> 4) + 1);
+  function load(fen) {
+    const [p, t, c, e] = fen.split(' ');
+    b = new Int8Array(128); kings = [0, 0]; hist = new Int32Array(128 * 128 * 2); killers = [];
+    p.split('/').forEach((row, i) => { let s = (7 - i) * 16; for (const ch of row) { if (ch >= '1' && ch <= '8') s += +ch; else { const k = 'pnbrqk'.indexOf(ch.toLowerCase()) + 1, w = ch !== ch.toLowerCase(); b[s] = w ? k : -k; if (k === 6) kings[w ? 0 : 1] = s; s++; } } });
+    side = t === 'w' ? 1 : -1; castle = (c.includes('K') ? 1 : 0) | (c.includes('Q') ? 2 : 0) | (c.includes('k') ? 4 : 0) | (c.includes('q') ? 8 : 0);
+    ep = e && e !== '-' ? FL.indexOf(e[0]) + (e[1] - 1) * 16 : -1;
+  }
+  function attacked(s, by) {
+    let t = s - 16 * by;
+    if (!((t - 1) & 0x88) && b[t - 1] === by) return true;
+    if (!((t + 1) & 0x88) && b[t + 1] === by) return true;
+    for (const d of N) { t = s + d; if (!(t & 0x88) && b[t] === 2 * by) return true; }
+    for (let i = 0; i < 8; i++) {
+      const d = K[i], diag = d % 16 !== 0 && d !== 1 && d !== -1; t = s + d;
+      if (!(t & 0x88) && b[t] === 6 * by) return true;
+      while (!(t & 0x88)) { const p = b[t] * by; if (p) { if (p === 5 || p === (diag ? 3 : 4)) return true; break; } t += d; }
+    }
+    return false;
+  }
+  const inCheck = c => attacked(kings[c === 1 ? 0 : 1], -c);
+  // move = from | to<<7 | promotion<<14 | special<<17 (1 en passant, 2 castling, 3 double step)
+  function gen(caps) {
+    const out = [];
+    for (let s = 0; s < 120; s++) {
+      if (s & 0x88) { s += 7; continue; }
+      const p = b[s] * side; if (p <= 0) continue;
+      if (p === 1) {
+        const last = side === 1 ? 7 : 0, add = (t, x) => { if (t >> 4 === last) { out.push(s | t << 7 | 5 << 14); if (!caps) out.push(s | t << 7 | 2 << 14, s | t << 7 | 4 << 14, s | t << 7 | 3 << 14); } else out.push(s | t << 7 | x << 17); };
+        let t = s + 16 * side;
+        if (!b[t]) { if (!caps || t >> 4 === last) add(t, 0); if (!caps && s >> 4 === (side === 1 ? 1 : 6) && !b[t + 16 * side]) add(t + 16 * side, 3); }
+        for (const d of [15, 17]) { t = s + d * side; if (t & 0x88) continue; if (b[t] * side < 0) add(t, 0); else if (t === ep && !b[t]) add(t, 1); }
+        continue;
+      }
+      const slide = p > 2 && p < 6;
+      for (const d of p === 2 ? N : p === 3 ? B : p === 4 ? R : K) for (let t = s + d; !(t & 0x88); t += d) {
+        const q = b[t] * side; if (q > 0) break;
+        if (q < 0) { out.push(s | t << 7); break; }
+        if (!caps) out.push(s | t << 7);
+        if (!slide) break;
+      }
+      if (p === 6 && !caps) {
+        const r = side === 1 ? castle & 3 : castle >> 2;
+        if (r && !attacked(s, -side)) {
+          if (r & 1 && !b[s + 1] && !b[s + 2] && !attacked(s + 1, -side)) out.push(s | (s + 2) << 7 | 2 << 17);
+          if (r & 2 && !b[s - 1] && !b[s - 2] && !b[s - 3] && !attacked(s - 1, -side)) out.push(s | (s - 2) << 7 | 2 << 17);
+        }
+      }
+    }
+    return out;
+  }
+  const lost = s => s === 0 ? 2 : s === 7 ? 1 : s === 112 ? 8 : s === 119 ? 4 : s === 4 ? 3 : s === 116 ? 12 : 0;
+  function make(m) {
+    const f = m & 127, t = m >> 7 & 127, pr = m >> 14 & 7, x = m >> 17, u = [m, b[t], castle, ep, b[f]];
+    b[t] = pr ? pr * side : b[f]; b[f] = 0; ep = -1;
+    if (x === 1) { u[1] = b[t - 16 * side]; b[t - 16 * side] = 0; }
+    else if (x === 2) { const a = t > f ? t + 1 : t - 2, z = t > f ? t - 1 : t + 1; b[z] = b[a]; b[a] = 0; }
+    else if (x === 3) ep = (f + t) >> 1;
+    if (u[4] * side === 6) kings[side === 1 ? 0 : 1] = t;
+    castle &= ~(lost(f) | lost(t)); side = -side;
+    if (!inCheck(-side)) return u;
+    unmake(u); return null;
+  }
+  function unmake(u) {
+    side = -side; const m = u[0], f = m & 127, t = m >> 7 & 127, x = m >> 17;
+    b[f] = u[4]; b[t] = u[1]; castle = u[2]; ep = u[3];
+    if (x === 1) { b[t] = 0; b[t - 16 * side] = u[1]; }
+    else if (x === 2) { const a = t > f ? t + 1 : t - 2, z = t > f ? t - 1 : t + 1; b[a] = b[z]; b[z] = 0; }
+    if (u[4] * side === 6) kings[side === 1 ? 0 : 1] = f;
+  }
+  function evaluate() {
+    let sc = 0, big = 0, wb = 0, bb = 0; const pw = new Int8Array(10), pb = new Int8Array(10);
+    for (let s = 0; s < 120; s++) { if (s & 0x88) { s += 7; continue; } const p = b[s]; if (p > 1 && p < 6) big += V[p]; else if (p < -1 && p > -6) big += V[-p]; else if (p === 1) pw[(s & 7) + 1]++; else if (p === -1) pb[(s & 7) + 1]++; }
+    const mid = Math.min(1, big / 5000);
+    for (let s = 0; s < 120; s++) {
+      if (s & 0x88) { s += 7; continue; }
+      const q = b[s]; if (!q) continue;
+      const c = q > 0 ? 1 : -1, p = q * c, f = s & 7, r = c === 1 ? s >> 4 : 7 - (s >> 4), cen = 7 - Math.abs(2 * f - 7) / 2 - Math.abs(2 * r - 7) / 2;
+      let v = V[p]; const own = c === 1 ? pw : pb, opp = c === 1 ? pb : pw;
+      if (p === 1) {
+        const free = !opp[f] && !opp[f + 1] && !opp[f + 2];
+        v += (f > 1 && f < 6 ? r * 5 : r * 2) + (free ? r * r * 3 : 0) - (own[f + 1] > 1 ? 10 : 0) - (!own[f] && !own[f + 2] ? 12 : 0) - ((f === 3 || f === 4) && r === 1 ? 12 : 0);
+      } else if (p === 2) v += cen * 8 - 28 - (r === 0 ? 8 : 0);
+      else if (p === 3) { v += cen * 4 - 12 - (r === 0 ? 10 : 0); if (c === 1) wb++; else bb++; for (const d of B) for (let t = s + d; !(t & 0x88); t += d) { v += 3; if (b[t]) break; } }
+      else if (p === 4) { v += (own[f + 1] ? 0 : opp[f + 1] ? 12 : 22) + (r === 6 ? 18 : 0); for (const d of R) for (let t = s + d; !(t & 0x88); t += d) { v += 2; if (b[t]) break; } }
+      else if (p === 5) v += cen * 2 * (1 - mid) - (mid > .8 && r > 2 ? 8 : 0);
+      else {
+        let shield = 0; if (r < 2) for (const d of [15, 16, 17]) { const t = s + d * c; if (!(t & 0x88) && b[t] === c) shield += 12; }
+        v += mid * (shield - r * 18 + (r === 0 && (f > 5 || f < 3) ? 22 : 0) - (own[f + 1] ? 0 : 18)) + (1 - mid) * cen * 8;
+      }
+      sc += v * c;
+    }
+    return Math.round((sc + (wb > 1 ? 30 : 0) - (bb > 1 ? 30 : 0)) * side) + 8;
+  }
+  const gain = m => { const v = Math.abs(b[m >> 7 & 127]), x = m >> 17; return (v ? V[v] * 10 - V[Math.abs(b[m & 127])] / 10 : x === 1 ? 990 : 0) + (m >> 14 & 7 ? V[m >> 14 & 7] : 0); };
+  function order(ms, ply, first) {
+    const k = killers[ply] || 0, h = side === 1 ? 0 : 16384;
+    const w = ms.map(m => m === first ? 1e9 : gain(m) ? 1e6 + gain(m) : m === k ? 9e5 : Math.min(8e5, hist[h + (m & 16383)]));
+    return ms.map((m, i) => i).sort((x, y) => w[y] - w[x]).map(i => ms[i]);
+  }
+  function tick() { if (!(++nodes & 1023) && Date.now() > deadline) stopped = true; return stopped; }
+  function quiet(alpha, beta, ply, qd) {
+    if (tick()) return 0;
+    const chk = qd < 4 && inCheck(side); let best = -MATE + ply;
+    if (!chk) { best = evaluate(); if (best >= beta) return best; if (best > alpha) alpha = best; }
+    for (const m of order(gen(!chk), ply, 0)) {
+      if (!chk && best + V[Math.abs(b[m >> 7 & 127])] + (m >> 14 ? 900 : 0) + 200 < alpha) continue;
+      const u = make(m); if (!u) continue;
+      const s = -quiet(-beta, -alpha, ply + 1, qd + 1); unmake(u);
+      if (stopped) return 0;
+      if (s > best) { best = s; if (s > alpha) alpha = s; if (s >= beta) break; }
+    }
+    return best;
+  }
+  function search(d, alpha, beta, ply, pv) {
+    pv.length = 0;
+    const chk = inCheck(side); if (chk && ply < 12) d++;
+    if (d <= 0) return quiet(alpha, beta, ply, 0);
+    if (tick()) return 0;
+    let best = -MATE, any = false; const line = [];
+    for (const m of order(gen(false), ply, 0)) {
+      const cap = gain(m) > 0, u = make(m); if (!u) continue;
+      let s;
+      if (!any) s = -search(d - 1, -beta, -alpha, ply + 1, line);
+      else { s = -search(d - 1, -alpha - 1, -alpha, ply + 1, line); if (s > alpha && s < beta) s = -search(d - 1, -beta, -alpha, ply + 1, line); }
+      any = true; unmake(u);
+      if (stopped) return 0;
+      if (s > best) { best = s; if (s > alpha) { alpha = s; pv.length = 0; pv.push(m, ...line); } if (s >= beta) { if (!cap) { killers[ply] = m; hist[(side === 1 ? 0 : 16384) + (m & 16383)] += d * d; } break; } }
+    }
+    return any ? best : chk ? -MATE + ply : 0;
+  }
+  const lan = m => name(m & 127) + name(m >> 7 & 127) + (m >> 14 & 7 ? ' nbrq'[(m >> 14 & 7) - 1] : '');
+  function check(fen, maxDepth, window, ms) {
+    load(fen); nodes = 0; stopped = false; deadline = Infinity;
+    const limit = Date.now() + ms;
+    let root = [], out = null;
+    for (const m of gen(false)) { const u = make(m); if (u) { unmake(u); root.push({ m, score: 0, pv: [] }); } }
+    for (let d = 1; d <= maxDepth; d++) {
+      if (d > 2) deadline = limit;                 // the first two passes always finish
+      let best = -MATE; const res = [];
+      for (const r of root) {
+        const u = make(r.m), pv = [], floor = Math.max(-MATE, best - window - 1);
+        const s = -search(d - 1, -MATE, -floor, 1, pv); unmake(u);
+        if (stopped) break;
+        res.push({ m: r.m, score: s, pv, in: s > floor }); if (s > best) best = s;
+      }
+      if (stopped) break;
+      root = res.sort((x, y) => y.score - x.score);
+      out = { depth: d, moves: root.filter(r => r.in && r.score >= best - window).map(r => ({ lan: lan(r.m), score: r.score, line: r.pv.slice(0, 5).map(lan) })) };
+      if (Date.now() > limit) break;
+    }
+    return out;
+  }
+  function perft(fen, d) { load(fen); const go = n => { if (!n) return 1; let c = 0; for (const m of gen(false)) { const u = make(m); if (u) { c += go(n - 1); unmake(u); } } return c; }; return go(d); }
+  return { check, perft };
+}
+
+let checkWorker = null, checkSeq = 0;
+const checkWaiting = new Map();
+/* runs beside the page so the board stays smooth; on the page itself if workers aren't allowed */
+function checkMoves(fen, c) {
+  const here = () => moveChecker().check(fen, Math.min(3, c.depth), c.window, 500);
+  return new Promise(done => {
+    try {
+      if (!checkWorker) {
+        checkWorker = new Worker(URL.createObjectURL(new Blob([`const C=(${moveChecker})();onmessage=e=>{const[id,...a]=e.data;postMessage([id,C.check(...a)])}`], { type: 'text/javascript' })));
+        checkWorker.onmessage = e => { checkWaiting.get(e.data[0])?.(e.data[1]); checkWaiting.delete(e.data[0]); };
+      }
+      const id = ++checkSeq;
+      const timer = setTimeout(() => { checkWaiting.delete(id); done(here()); }, c.ms + 4000);
+      checkWaiting.set(id, v => { clearTimeout(timer); done(v); });
+      checkWorker.onerror = () => { checkWorker = null; for (const f of checkWaiting.values()) f(null); checkWaiting.clear(); };
+      checkWorker.postMessage([id, fen, c.depth, c.window, c.ms]);
+    } catch { done(here()); }
+  }).then(v => v || here()).catch(() => null);
+}
+/* the checked moves as Claude reads them: score from the mover's side and what is likely to follow */
+function checkedList(moves) {
+  return moves.map(m => {
+    const c = new Chess(G.fen()), line = [];
+    for (const u of [m.lan, ...m.line]) { try { line.push(c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] }).san); } catch { break; } }
+    const sc = Math.abs(m.score) > 29000 ? (m.score > 0 ? 'forces checkmate' : 'gets checkmated') : (m.score >= 0 ? '+' : '') + (m.score / 100).toFixed(1);
+    return `- ${m.lan} (${line[0]}): ${sc}` + (line.length > 1 ? `, likely next: ${line.slice(1).join(' ')}` : '');
+  }).join('\n');
+}
+
 /* ---------- asking Claude ---------- */
 async function getSample() {
   if (sampleChecked) return sample;
@@ -4221,12 +4600,14 @@ function positionBlock(pos, withOpening) {
 }
 const EVAL_LINE = "EVAL: <your evaluation of the position after your move, from White's point of view, in pawns, like +0.8 or -1.5; or M3 / -M3 if a side has a forced mate>";
 function shuffle(a) { for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
-function movePrompt(allowed, restricted, feedback) {
-  const p = plan(S.level), side = colorName(G.turn()), per = PERS[S.pers];
+function movePrompt(allowed, restricted, feedback, checked) {
+  const p = plan(S.level), side = colorName(G.turn()), per = PERS[S.pers], mem = memoryBlock(false);
   let s = `You are playing a game of chess against a human. You play ${side}, and it is your move.\n\n${positionBlock(G, false)}\n` +
-    `${restricted ? 'The moves you may choose from this turn' : 'Your legal moves'} (SAN): ${allowed.map(m => m.san).join(' ')}\n` +
-    `Same moves in UCI: ${allowed.map(m => m.lan).join(' ')}\n\nStrength: aim to play at about ${p.rating} Elo. ${p.analysis}\n${per[1]}\n\n` +
-    `Then end your answer with exactly these three lines:\nMOVE: <your move, copied from the UCI list above>\n${EVAL_LINE}\nCOMMENT: <${per[2]}>\n`;
+    (checked ? `A move checker has looked a few turns ahead. These are the sound moves, best first, with the score in pawns from your side (+ is good for you). Moves that lose material or get mated were left out. Trust these scores over your own reading of the board.\n${checkedList(checked)}\n\n`
+      : `${restricted ? 'The moves you may choose from this turn' : 'Your legal moves'} (SAN): ${allowed.map(m => m.san).join(' ')}\nSame moves in UCI: ${allowed.map(m => m.lan).join(' ')}\n\n`) +
+    `Strength: aim to play at about ${p.rating} Elo. ${p.analysis}\n${per[1]}\n` +
+    (mem ? `${mem}Use them the way a regular opponent would: vary your openings, and steer toward positions this human has found hard, while keeping to the strength above. Mention an earlier game in your comment only when it truly fits.\n` : '') + '\n' +
+    `Then end your answer with exactly these three lines:\nMOVE: <your move, copied from the ${checked ? 'list' : 'UCI list'} above>\n${EVAL_LINE}\nCOMMENT: <${per[2]}${checked ? '; it must fit what is really on the board and who is ahead' : ''}>\n`;
   if (restricted) s += '\nOnly the moves in the list above are allowed this turn.\n';
   if (feedback) s += `\nIMPORTANT: ${feedback}\n`;
   return s;
@@ -4281,12 +4662,20 @@ async function claudeMove() {
   const p = plan(S.level), legal = G.moves({ verbose: true });
   let allowed = legal, restricted = false;
   if (p.share < 1 && legal.length > 3) { const n = Math.max(2, Math.round(legal.length * p.share)); allowed = shuffle(legal.slice()).slice(0, n); restricted = n < legal.length; }
+  let checked = null;
+  if (p.check) {
+    const c = await checkMoves(G.fen(), p.check);
+    if (job?.ctl !== ctl || S.id !== gameId || plies() !== ply) return;
+    checked = c?.moves.slice(0, 12).filter(m => legal.some(l => l.lan === m.lan));
+    if (checked?.length) { allowed = checked.map(m => legal.find(l => l.lan === m.lan)); restricted = allowed.length < legal.length; } else checked = null;
+  }
   const opts = { signal: ctl.signal, modelTier: p.tier, cache: false };
   if (p.effort) opts.effort = p.effort;
+  if (p.tier !== 'quick') opts.model = p.tier === 'complex' ? OPUS : SONNET;
   let feedback = null, got = null, lastText = '';
   try {
     for (let attempt = 0; attempt < 3 && !got; attempt++) {
-      const { text } = await smp(movePrompt(allowed, restricted, feedback), opts);
+      const { text } = await smp(movePrompt(allowed, restricted, feedback, checked), opts);
       if (job?.ctl !== ctl || S.id !== gameId || plies() !== ply) return;
       lastText = text;
       const r = parseReply(G, text);
@@ -4305,14 +4694,14 @@ async function claudeMove() {
   job = null;
   if (S.id !== gameId || plies() !== ply) return;
   if (!got) {
-    const m = allowed[Math.floor(Math.random() * allowed.length)];
+    const m = checked ? allowed[0] : allowed[Math.floor(Math.random() * allowed.length)];
     got = { move: m, comment: '', evalv: null };
-    toast(`Claude gave no usable move after 3 tries, so a random move (${m.san}) was played.`);
+    toast(`Claude gave no usable move after 3 tries, so ${checked ? "the checker's best move" : 'a random move'} (${m.san}) was played.`);
   }
   S.claudeSays = got.comment || '';
   if (got.evalv) S.evalv = got.evalv;
   sound('notify');
-  play(got.move, 'claude');
+  play(got.move, 'claude', { say: got.comment || '', ev: got.evalv || null });
 }
 function showClaudeError(msg, canRetry) {
   const el = $('claudeErr');
@@ -4333,9 +4722,13 @@ async function askHint() {
   const ctl = new AbortController(), gameId = S.id, ply = plies(); job = { kind: 'hint', ctl, gameId };
   S.hint = { pending: true }; drawPanel();
   const side = colorName(G.turn());
-  const prompt = `You are a friendly chess coach. Your student plays ${side} in a game against an AI opponent, and it is your student's move.\n\n${positionBlock(G, true)}\nLegal moves (UCI): ${G.moves({ verbose: true }).map(m => m.lan).join(' ')}\n\nFind the best move for ${side}. Then end your answer with exactly these lines:\nMOVE: <the move, in UCI from the list above>\n${EVAL_LINE}\nWHY: <two or three short sentences, in plain words, on why this move is good and what to watch out for>\n`;
+  const chk = (await checkMoves(G.fen(), { depth: 5, window: 25, ms: 2500 }))?.moves.slice(0, 6);
+  if (job?.ctl !== ctl) return;
+  if (S.id !== gameId || plies() !== ply) { job = null; S.hint = null; drawAll(); return; }
+  const choices = chk?.length ? `A move checker looked several turns ahead. These are the best moves, best first, with the score in pawns from your student's side. Trust them over your own reading of the board:\n${checkedList(chk)}` : `Legal moves (UCI): ${G.moves({ verbose: true }).map(m => m.lan).join(' ')}`;
+  const prompt = `You are a friendly chess coach. Your student plays ${side} in a game against an AI opponent, and it is your student's move.\n\n${positionBlock(G, true)}\n${choices}\n\nPick the best move for ${side}. Then end your answer with exactly these lines:\nMOVE: <the move, in UCI from the list above>\n${EVAL_LINE}\nWHY: <two or three short sentences, in plain words, on why this move is good and what to watch out for>\n`;
   try {
-    const { text } = await smp(prompt, { signal: ctl.signal, modelTier: 'default', effort: 'medium' });
+    const { text } = await smp(prompt, { signal: ctl.signal, modelTier: 'default', model: SONNET, effort: 'medium' });
     if (job?.ctl !== ctl) return; job = null;
     if (S.id !== gameId || plies() !== ply) { S.hint = null; drawAll(); return; }
     const r = parseReply(G, text);
@@ -4366,7 +4759,7 @@ $('chatForm').onsubmit = async e => {
   const entry = { q, a: null }; S.chat.push(entry);
   const ctl = new AbortController(); chatJob = ctl; drawChat();
   const per = PERS[S.pers];
-  const intro = `You are Claude, playing chess against a human on a web page. You play ${colorName(claudeColor())}; the human plays ${colorName(S.human)}. Your personality in this game: ${per[2]} The human is asking you a question about the game during play. Answer in a few sentences of plain text (no markdown headings), honestly and helpfully, staying in character.\n\n${positionBlock(G, true)}`;
+  const intro = `You are Claude, playing chess against a human on a web page. You play ${colorName(claudeColor())}; the human plays ${colorName(S.human)}. Your personality in this game: ${per[2]} The human is asking you a question about the game during play. Answer in a few sentences of plain text (no markdown headings), honestly and helpfully, staying in character.\n\n${positionBlock(G, true)}${memoryBlock(true)}`;
   const turns = [{ role: 'user', content: intro + '\nThe human\'s first question follows.' }];
   for (const m of S.chat.slice(-7, -1)) if (m.a) { turns.push({ role: 'user', content: m.q }, { role: 'assistant', content: m.a }); }
   turns.push({ role: 'user', content: q });
@@ -4374,7 +4767,7 @@ $('chatForm').onsubmit = async e => {
   const input = turns.length === 2 ? intro + '\n\nHuman: ' + q : turns;
   const bubbles = () => $('msgs').querySelectorAll('.msg.a');
   try {
-    const { text } = await smp(input, { signal: ctl.signal, cache: false, modelTier: 'default', effort: 'low', onText: ({ text }) => { entry.a = text; const b = bubbles(); if (b.length) b[b.length - 1].textContent = text; } });
+    const { text } = await smp(input, { signal: ctl.signal, cache: false, modelTier: 'default', model: SONNET, effort: 'low', onText: ({ text }) => { entry.a = text; const b = bubbles(); if (b.length) b[b.length - 1].textContent = text; } });
     entry.a = text;
   } catch (err) { entry.a = err?.text ? err.text + ' (stopped)' : (err?.code === 'cancelled' ? '(stopped)' : errText(err)); }
   chatJob = null; drawChat(); save();
@@ -4412,7 +4805,7 @@ async function askReview() {
   S.review = { pending: true, ctl }; drawReview();
   const prompt = `You are a friendly chess coach reviewing ${S.result ? 'a finished game' : 'a game in progress'}. Your student played ${colorName(S.human)} against an AI.\n\nThe game in PGN:\n${pgnText()}\n\nPick out your student's best moves and biggest mistakes (up to 3 of each; fewer if the game was short). Write each one on its own line, exactly in one of these formats, with the move written like "12. Nf3" for a White move or "12... Nf6" for a Black move:\nBEST: <move> | <why it was good, one sentence>\nMISTAKE: <move> | <a better move> | <what went wrong, one sentence>\nThen finish with one line:\nSUMMARY: <two or three sentences on how the game went and one thing to practise>\n`;
   try {
-    const { text } = await smp(prompt, { signal: ctl.signal, modelTier: 'default', effort: 'medium' });
+    const { text } = await smp(prompt, { signal: ctl.signal, modelTier: 'default', model: SONNET, effort: 'medium' });
     if (myJob && job === myJob) job = null;
     if (S.id !== gameId) return;
     const rv = { best: [], mistakes: [], summary: '' };
@@ -4432,10 +4825,10 @@ function drawReview() {
   if (!rv) { el.innerHTML = `<p class="sub">Claude looks over your game and picks out your best moves and your mistakes. Best after the game ends, but you can ask any time.</p><div class="btns" style="margin-top:10px"><button class="main" type="button" id="rvGo">Review with Claude</button></div>`; $('rvGo').onclick = askReview; return; }
   if (rv.pending) { el.innerHTML = `<p class="status">Claude is reviewing your game…</p><p class="sub">This takes a little while.</p><div class="btns" style="margin-top:10px"><button type="button" class="small" id="rvStop">Stop</button></div>`; $('rvStop').onclick = () => { rv.ctl?.abort(); }; return; }
   if (rv.error) { el.innerHTML = `<p class="err"></p><div class="btns" style="margin-top:10px"><button class="main" type="button" id="rvGo">Try again</button></div>`; el.querySelector('.err').textContent = rv.error; $('rvGo').onclick = askReview; return; }
-  const row = (it, kind) => `<li><span class="tag ${kind === 'best' ? 'best' : 'bad'}">${kind === 'best' ? 'Best' : 'Mistake'}</span><div><b>${esc(it.label || '')}</b>${it.better ? ` · better was <b>${esc(it.better)}</b>` : ''}<br>${esc(it.why)}</div>${it.ply ? `<button type="button" class="small" data-ply="${it.ply}">Show</button>` : ''}</li>`;
+  const row = (it, kind) => `<li><span class="tag ${kind === 'best' ? 'best' : 'bad'}">${kind === 'best' ? 'Best' : 'Mistake'}</span><div><b>${esc(it.label || '')}</b>${it.better ? ` · better was <b>${esc(it.better)}</b>` : ''}<br>${esc(it.why)}${it.ply ? `<span class="btns" style="margin-top:6px"><button type="button" class="small" data-ply="${it.ply}">Show</button>${kind === 'best' ? '' : `<button type="button" class="small" data-retry="${it.ply}">Retry</button>`}</span>` : ''}</div></li>`;
   el.innerHTML = (rv.summary ? `<p></p>` : '') + `<ul class="rv">${rv.best.map(b => row(b, 'best')).join('')}${rv.mistakes.map(m => row(m, 'bad')).join('')}</ul><div class="btns"><button type="button" class="small" id="rvGo">Review again</button></div>`;
   if (rv.summary) el.querySelector('p').textContent = rv.summary;
-  el.querySelector('.rv').onclick = e => { const p = e.target.dataset.ply; if (p) goTo(+p); };
+  el.querySelector('.rv').onclick = e => { const { ply, retry } = e.target.dataset; if (ply) goTo(+ply); if (retry) playFrom(retry - 1); };
   $('rvGo').onclick = askReview;
 }
 
@@ -4460,11 +4853,11 @@ document.querySelector('.tabs').onclick = e => { const p = e.target.dataset.p; i
 function applyTheme() { const t = THEMES[settings.theme] || THEMES[0]; document.documentElement.style.setProperty('--sq-l', t[1]); document.documentElement.style.setProperty('--sq-d', t[2]); }
 function drawSettings() {
   $('themes').innerHTML = THEMES.map((t, i) => `<button type="button" data-i="${i}" aria-pressed="${settings.theme === i}"><span class="sw" style="--a:${t[1]};--b:${t[2]}"></span>${t[0]}</button>`).join('');
-  $('setSound').checked = settings.sound; $('setLegal').checked = settings.legal; $('setCoords').checked = settings.coords; $('setAnim').checked = settings.anim; $('setResume').checked = settings.resume;
-  $('storeNote').textContent = store.mode === 'db' ? 'Your settings, stats and current game are saved to your Claude account, private to you.' : 'Your settings, stats and current game are saved in this browser only.';
+  $('setSound').checked = settings.sound; $('setLegal').checked = settings.legal; $('setCoords').checked = settings.coords; $('setAnim').checked = settings.anim; $('setResume').checked = settings.resume; $('setMemory').checked = settings.memory;
+  $('storeNote').textContent = store.mode === 'db' ? 'Your settings, stats and games are saved to your Claude account, private to you.' : 'Your settings, stats and games are saved in this browser only.';
 }
 $('themes').onclick = e => { const b = e.target.closest('button'); if (!b) return; settings.theme = +b.dataset.i; applyTheme(); drawSettings(); storeSet('settings', settings); };
-for (const [id, k] of [['setSound', 'sound'], ['setLegal', 'legal'], ['setCoords', 'coords'], ['setAnim', 'anim'], ['setResume', 'resume']]) $(id).onchange = e => { settings[k] = e.target.checked; storeSet('settings', settings); drawBoard(); };
+for (const [id, k] of [['setSound', 'sound'], ['setLegal', 'legal'], ['setCoords', 'coords'], ['setAnim', 'anim'], ['setResume', 'resume'], ['setMemory', 'memory']]) $(id).onchange = e => { settings[k] = e.target.checked; storeSet('settings', settings); drawBoard(); };
 
 function confirmBox(text, yes) { $('confirmText').textContent = text; $('confirmYes').onclick = () => { $('dConfirm').close(); yes(); }; $('dConfirm').showModal(); }
 $('confirmNo').onclick = () => $('dConfirm').close();
@@ -4531,6 +4924,7 @@ function loadText(txt) {
   if (!checkEndQuiet()) {
     if (res === '1-0' || res === '0-1' || res === '1/2-1/2') S.result = { winner: res === '1-0' ? 'w' : res === '0-1' ? 'b' : null, reason: hd.Termination || 'Game over (from the PGN).', term: 'Loaded' };
   }
+  S.loaded = true;    // a pasted game joins your history only if you play on
   S.counted = true;   // loaded games never change your stats
   if (S.result) S.bannerClosed = true;
   drawAll(); tab('game');
@@ -4630,6 +5024,7 @@ $('bStart').onclick = () => goTo(0);
 $('bPrev').onclick = () => goTo(shownPly() - 1);
 $('bNext').onclick = () => goTo(shownPly() + 1);
 $('bEnd').onclick = () => goTo(null);
+$('bFrom').onclick = () => playFrom(view ?? plies());
 $('bFlip').onclick = () => { flipped = !flipped; drawBoard(); drawBars(); drawEval(); };
 $('bHint').onclick = askHint;
 $('bUndo').onclick = undo;
@@ -4648,12 +5043,14 @@ document.addEventListener('keydown', e => {
 });
 
 /* ---------- saving and starting ---------- */
+let booted = false;
 function snapshot() { return { S, settings, stats }; }
 function save() {
-  if (!S) return;
+  if (!S || (!booted && !S.moves.length)) return;   // don't blank the saved game before it's been read
   const copy = { ...S }; delete copy.review?.ctl;
   const rv = S.review && (S.review.pending ? null : S.review);
   storeSet('game', { ...copy, review: rv, hint: null, clockSaved: S.clock ? { w: liveClock('w'), b: liveClock('b') } : null });
+  archive();
 }
 window.claude?.hot?.snapshot?.(() => JSON.parse(JSON.stringify({ S: S ? { ...S, review: S.review?.pending ? null : S.review } : null, settings, stats })));
 
@@ -4673,18 +5070,24 @@ async function start(data) {
   stats = data?.stats || {};
   applyTheme();
   if (data?.S && restoreGame(data.S)) { } else startGameQuiet();
-  drawSettings(); drawAll();
+  drawSettings(); drawAll(); drawHistory();
+  if (data?.S && !isOver()) { if (G.turn() === claudeColor()) showContinue(); else startClock(); }
   setInterval(tickClocks, 250);
   await initStore();
   const [st, sv, gm] = await Promise.all([storeGet('settings'), storeGet('stats'), storeGet('game')]);
   if (st) settings = { ...defaults, ...st };
   if (sv) stats = sv;
   applyTheme(); drawSettings();
-  if (!data?.S && settings.resume && gm && !gm.result && gm.moves?.length && restoreGame(gm)) {
+  booted = true;
+  const loading = histLoad();
+  if (!data?.S && !S.moves.length && settings.resume && gm && !gm.result && gm.moves?.length && restoreGame(gm)) {
     drawAll();
     if (G.turn() === claudeColor()) showContinue(); else startClock();
     toast('Welcome back. Your last game is ready.');
   } else drawAll();
+  await loading;
+  if (gm?.moves?.length && !gm.loaded && gm.id !== S.id && hist.state === 'ready' && !hist.map.has(gm.id)) archiveSaved(gm);
+  drawHistory();
 }
 function startGameQuiet() {
   S = newGameState({ human: settings.side === 'b' ? 'b' : 'w', level: settings.level, pers: settings.pers, tc: settings.tc, claudeClock: settings.claudeClock });
@@ -4692,7 +5095,7 @@ function startGameQuiet() {
   if (G.turn() === claudeColor()) setTimeout(showContinue, 0);
 }
 
-window.__chess = { plan, parseReply, parseEval, tokenToMove, locateMove, Chess, play: (m) => play(m, 'human'), state: () => S, fens: () => fens, G: () => G, loadText, edCheck, ED, undo, pgnText, capturedBy, evalShare };
+window.__chess = { checkMoves, hist, memoryBlock, movePrompt, openGame, playFrom, goTo, plan, parseReply, parseEval, tokenToMove, locateMove, Chess, play: (m) => play(m, 'human'), state: () => S, fens: () => fens, G: () => G, loadText, edCheck, ED, undo, pgnText, capturedBy, evalShare };
 window.claude?.hot?.ready ? window.claude.hot.ready(start) : start(window.claude?.hot?.data ?? {});
 }
 </script>
