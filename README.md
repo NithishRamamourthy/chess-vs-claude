@@ -62,6 +62,9 @@ isn't signed: click **More info → Run anyway**.
 - **History** tab: every game you play is saved by itself, with each move you and Claude made and
   what Claude said. Press **Replay** to step through a finished game, or **Continue** to carry on
   with an unfinished one (without its clock). You can also copy games as PGN or delete them.
+- **Play from here**: step back to any position in a game and press this under the board to play on
+  from it. After a review, **Retry** next to a mistake puts you just before that move. It becomes a
+  separate game, so the original stays in History. Second tries don't count in your stats.
 - **Claude remembers your games**: when it picks a move, Claude sees the results, openings and
   reviewed mistakes of your last 8 games. In Chat it sees every move of the last 5. Turn this off
   in Settings.

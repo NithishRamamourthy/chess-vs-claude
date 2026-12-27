@@ -1,5 +1,6 @@
 //! The window: board, side panel, dialogs, and the glue to Claude.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -257,6 +258,10 @@ pub struct ChessApp {
     reopened: bool,
     /// Mistakes from Claude's review, kept with the game.
     mistakes: String,
+    /// Half-moves kept from an earlier game, when this one was played on from a position in it.
+    from_ply: Option<usize>,
+    /// Reviews from this session, so going back to a game shows its review again.
+    reviews: HashMap<u64, Review>,
     confirm_delete: Option<u64>,
 
     pub game_id: u64,
@@ -366,6 +371,8 @@ impl ChessApp {
             unsaved: false,
             reopened: false,
             mistakes: String::new(),
+            from_ply: None,
+            reviews: HashMap::new(),
             confirm_delete: None,
             game_id: 0,
             move_job: None,
@@ -465,6 +472,7 @@ impl ChessApp {
         self.review = None;
         self.mistakes.clear();
         self.reopened = false;
+        self.from_ply = None;
         self.clock = None;
         self.clock_snaps.clear();
         self.banner_dismissed = false;
@@ -499,7 +507,10 @@ impl ChessApp {
         }
         let capture = m.is_capture();
         self.game.play(m, comment);
-        self.unsaved = false;
+        if self.game.pos().turn() != self.human {
+            // you made this move
+            self.unsaved = false;
+        }
         self.selected = None;
         self.drag_from = None;
         self.view = None;
@@ -608,6 +619,58 @@ impl ChessApp {
             }
             self.clock_snaps.truncate(n);
         }
+    }
+
+    /// Whether the position on the board can be played on from: an earlier one, or the last one of a
+    /// game that was resigned or lost on time.
+    pub fn can_play_from_here(&self) -> bool {
+        !self.is_live() || (self.game.result.is_some() && game_result(self.game.pos(), &self.game.positions).is_none())
+    }
+
+    /// Play on from an earlier position. It becomes a game of its own, so the one you were looking
+    /// at stays as it is.
+    pub fn play_from(&mut self, idx: usize) {
+        self.save_history();
+        self.cancel_claude();
+        let kept = !self.unsaved;
+        let (flipped, clock, mut snaps) = (self.flipped, self.clock.take(), std::mem::take(&mut self.clock_snaps));
+        self.reset_ui_state();
+        self.flipped = flipped;
+        while self.game.moves.len() > idx {
+            self.game.pop();
+        }
+        let n = self.game.moves.len();
+        self.game.result = game_result(self.game.pos(), &self.game.positions);
+        self.started = self.history.free_id(now_ms());
+        self.unsaved = true;
+        self.stats_recorded = true; // a second try doesn't count in the stats
+        self.from_ply = (n > 0).then_some(n);
+        self.restore_last_words();
+        self.clock = clock.map(|mut c| {
+            if let Some(snap) = snaps.get(n).copied() {
+                c.restore(snap, self.game.pos().turn(), n > 0, Instant::now());
+            }
+            c
+        });
+        snaps.truncate(n);
+        self.clock_snaps = snaps;
+        self.tab = Tab::Game;
+        self.toast(if kept {
+            "Playing from here. The original game is still in History."
+        } else {
+            "Playing from here."
+        });
+    }
+
+    /// Show what Claude last said and thought in the moves on the board.
+    fn restore_last_words(&mut self) {
+        let moves = &self.game.moves;
+        self.claude_comment = moves.iter().rev().find_map(|m| m.comment.clone()).unwrap_or_default();
+        self.eval = moves
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, m)| m.eval.map(|e| (e, i + 1)));
     }
 
     pub fn claude_to_move(&self) -> bool {
@@ -806,6 +869,7 @@ impl ChessApp {
                             .map(|i| format!("{} ({})", i.label, i.text))
                             .collect();
                         self.mistakes = found.join("; ");
+                        self.reviews.insert(self.started, r.clone());
                         self.review = Some(r);
                         self.autosave_key = NOT_SAVED;
                     }
@@ -954,6 +1018,9 @@ impl ChessApp {
         if self.unsaved {
             headers.push(("Unsaved", "1".into()));
         }
+        if let Some(n) = self.from_ply {
+            headers.push(("FromPly", n.to_string()));
+        }
         if !self.mistakes.is_empty() {
             headers.push(("ReviewMistakes", self.mistakes.clone()));
         }
@@ -1046,20 +1113,7 @@ impl ChessApp {
         if self.game.result.is_none() {
             self.stats_recorded = false;
         }
-        self.claude_comment = self
-            .game
-            .moves
-            .iter()
-            .rev()
-            .find_map(|m| m.comment.clone())
-            .unwrap_or_default();
-        self.eval = self
-            .game
-            .moves
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(i, m)| m.eval.map(|e| (e, i + 1)));
+        self.restore_last_words();
         if toast {
             let msg = if self.game.result.is_some() {
                 "Game loaded. Use ◀ ▶ or the arrow keys to step through it."
@@ -1074,11 +1128,14 @@ impl ChessApp {
     fn load_saved(&mut self, p: pgn::Parsed, id: u64) {
         let counted = p.header("Counted") == Some("1");
         let unsaved = p.header("Unsaved") == Some("1");
+        let from_ply = p.header("FromPly").and_then(|v| v.parse().ok());
         let mistakes = p.header("ReviewMistakes").unwrap_or_default().to_string();
         self.load_parsed(p, false);
         self.started = id;
         self.unsaved = unsaved;
         self.mistakes = mistakes;
+        self.from_ply = from_ply;
+        self.review = self.reviews.get(&id).cloned();
         self.stats_recorded |= counted;
         self.reopened = self.game.result.is_some();
     }
@@ -1922,6 +1979,14 @@ impl ChessApp {
                     format!("Move {i} of {n}")
                 };
                 ui.weak(label);
+                if self.can_play_from_here()
+                    && ui
+                        .button(RichText::new("Play from here").strong())
+                        .on_hover_text("Start a new game from the position on the board. This game stays in History.")
+                        .clicked()
+                {
+                    self.play_from(i);
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if ui.button("⟲ Flip").on_hover_text("Turn the board around (F)").clicked() {
                         self.flipped = !self.flipped;
@@ -2640,6 +2705,9 @@ impl ChessApp {
                         e.level,
                         if moves == 1 { "" } else { "s" }
                     ));
+                    if let Some(n) = e.from_ply {
+                        ui.weak(format!("Second try from move {}", n.div_ceil(2)));
+                    }
                     ui.horizontal(|ui| {
                         if self.confirm_delete == Some(e.id) {
                             ui.label("Delete this game?");
@@ -2761,6 +2829,7 @@ impl ChessApp {
             ui.colored_label(RED, e);
         }
         let mut jump = None;
+        let mut retry = None;
         if let Some(r) = &self.review {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
@@ -2785,6 +2854,14 @@ impl ChessApp {
                                 if ui.small_button("Show").clicked() {
                                     jump = Some(i + 1);
                                 }
+                                if item.kind == ReviewKind::Mistake
+                                    && ui
+                                        .small_button("Retry")
+                                        .on_hover_text("Play on from just before this move")
+                                        .clicked()
+                                {
+                                    retry = Some(i);
+                                }
                             }
                         });
                         if let Some(b) = &item.better {
@@ -2806,6 +2883,9 @@ impl ChessApp {
         }
         if let Some(j) = jump {
             self.go_to(j);
+        }
+        if let Some(i) = retry {
+            self.play_from(i);
         }
         ui.add_space(8.0);
         ui.weak(
@@ -3468,6 +3548,7 @@ mod tests {
         a.save_history();
         assert!(a.history.entries().is_empty());
         play_uci(&mut a, "b8c6");
+        play_uci(&mut a, "f1b5");
         a.save_history();
         assert_eq!(a.history.entries().len(), 1);
     }
@@ -3490,6 +3571,41 @@ mod tests {
         assert!(c.game.moves.is_empty());
         assert_eq!(c.history.get(5).unwrap().outcome, Outcome::Lost);
         assert!(c.settings.stats.is_empty(), "it was counted when it was played");
+    }
+
+    #[test]
+    fn playing_from_an_earlier_position_starts_its_own_game() {
+        let mut a = app();
+        play_all(&mut a, &["e2e4", "e7e5", "g1f3", "b8c6", "f1c4", "f8c5"]);
+        a.resign();
+        assert!(a.can_play_from_here(), "a resigned position can still be played");
+        let (id, losses) = (a.started, a.settings.stats[&a.level].losses);
+        a.reviews.insert(id, Review::default());
+        a.go_to(4);
+        a.play_from(a.view_index());
+        assert_eq!(a.game.sans(), vec!["e4", "e5", "Nf3", "Nc6"]);
+        assert!(a.game.result.is_none() && a.is_live() && !a.can_play_from_here());
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 1, "not saved until you move");
+        play_uci(&mut a, "f1b5");
+        a.resign();
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 2);
+        assert_eq!(a.history.entries()[0].from_ply, Some(4));
+        assert_eq!(a.history.get(id).unwrap().plies, 6);
+        assert_eq!(a.settings.stats[&a.level].losses, losses, "a second try isn't counted");
+        // Going back shows the original and its review; from Claude's turn, Claude moves.
+        a.open_saved(id);
+        assert!(a.review.is_some());
+        a.play_from(3);
+        assert!(a.claude_to_move());
+        play_uci(&mut a, "b8c6");
+        a.save_history();
+        assert_eq!(a.history.entries().len(), 2, "Claude's move alone doesn't save it");
+        // The original again, from the very start.
+        a.open_saved(id);
+        a.play_from(0);
+        assert!(a.game.moves.is_empty() && a.from_ply.is_none());
     }
 
     #[test]

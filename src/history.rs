@@ -30,6 +30,8 @@ pub struct Entry {
     pub plies: usize,
     /// The moves without comments: "1. e4 e5 2. Nf3".
     pub moves: String,
+    /// Half-moves kept from an earlier game, when this one was played on from a position in it.
+    pub from_ply: Option<usize>,
     /// Mistakes Claude found in a review.
     pub mistakes: Option<String>,
 }
@@ -65,6 +67,7 @@ impl Entry {
             ending: get("Termination"),
             plies,
             moves,
+            from_ply: get("FromPly").and_then(|p| p.parse().ok()),
             mistakes: get("ReviewMistakes").filter(|m| !m.is_empty()),
             text,
         }
