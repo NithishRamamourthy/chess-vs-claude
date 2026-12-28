@@ -38,6 +38,10 @@ isn't signed: click **More info → Run anyway**.
 - Captured pieces and the material lead are shown next to each player.
 - Seven board colour themes, a light or dark window, and coordinates on the board.
 - **Flip** turns the board around (or press F).
+- **Show all moves**: draws every possible move as an arc, gold for White and blue for Black, with
+  a red ring on captures. Switch each side on or off in New game or under the board at any time.
+  Point at a piece to see only its moves, with the names of the openings they lead to. The side that
+  isn't to move is shown as if it were its turn (and hidden while the other king is in check).
 
 **Playing**
 - **New game…**: play White, Black or a random side, and pick the difficulty (5 to 100),

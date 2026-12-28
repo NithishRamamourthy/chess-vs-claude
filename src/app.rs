@@ -22,6 +22,7 @@ use crate::history::{self, History, Outcome};
 use crate::level::{self, Personality};
 use crate::openings::{self, Opening};
 use crate::pgn;
+use crate::reach::{self, Reach};
 use crate::settings::{self, PlayAs, Record, Settings};
 use crate::sound::{self, Sound};
 
@@ -244,6 +245,11 @@ pub struct ChessApp {
     pub selected: Option<Square>,
     pub promotion: Option<Vec<Move>>,
     drag_from: Option<Square>,
+    /// Every move of the sides switched on, for the position in the key.
+    reach: Vec<Reach>,
+    reach_key: (String, bool, bool),
+    /// The move being pointed at in the side panel's list.
+    list_peek: Option<(Square, Square)>,
     pub flipped: bool,
     /// Position being viewed (index into `game.positions`); `None` = live.
     pub view: Option<usize>,
@@ -363,6 +369,9 @@ impl ChessApp {
             selected: None,
             promotion: None,
             drag_from: None,
+            reach: Vec::new(),
+            reach_key: Default::default(),
+            list_peek: None,
             flipped: false,
             view: None,
             anim: None,
@@ -1446,6 +1455,59 @@ fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, width: f32, color:
     ));
 }
 
+fn reach_color(c: Color) -> Color32 {
+    if c == Color::White {
+        Color32::from_rgb(255, 171, 0)
+    } else {
+        Color32::from_rgb(47, 123, 255)
+    }
+}
+
+/// A move drawn as an arc from the piece to where it can go. `on`: picked out (`Some(true)`),
+/// faded because another piece is picked out (`Some(false)`), or neither.
+fn paint_reach(painter: &egui::Painter, from: Pos2, to: Pos2, s: f32, m: &Reach, on: Option<bool>) {
+    let alpha = match on {
+        Some(true) => 1.0,
+        Some(false) => 0.1,
+        None if m.opening.is_some() => 0.85,
+        None => 0.55,
+    };
+    let width = s * match on {
+        Some(true) => 0.08,
+        _ if m.opening.is_some() => 0.06,
+        _ => 0.045,
+    };
+    let color = reach_color(m.color).gamma_multiply(alpha);
+    let d = to - from;
+    let len = d.length().max(1.0);
+    // Bow upwards; straight up-and-down moves bow to the right.
+    let mut n = Vec2::new(d.y, -d.x) / len;
+    if n.y > 0.01 || (n.y.abs() <= 0.01 && n.x < 0.0) {
+        n = -n;
+    }
+    let ctrl = from + d * 0.5 + n * (0.14 * s + len * 0.13);
+    let arc = |stroke: Stroke| {
+        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+            [from, ctrl, to],
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        ));
+    };
+    if on == Some(true) {
+        arc(Stroke::new(s * 0.13, Color32::from_black_alpha(115)));
+    }
+    arc(Stroke::new(width, color));
+    if m.capture {
+        let red = Color32::from_rgb(229, 40, 30).gamma_multiply(alpha);
+        painter.circle_stroke(to, s * 0.42, Stroke::new(s * 0.07, red));
+    } else {
+        let edge = Color32::from_black_alpha((128.0 * alpha) as u8);
+        let r = if on == Some(true) { 0.13 } else { 0.09 };
+        painter.circle(to, s * r, color, Stroke::new(s * 0.025, edge));
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Drawing the board
 // ---------------------------------------------------------------------------
@@ -1522,6 +1584,140 @@ impl ChessApp {
                 );
             }
         }
+    }
+
+    /// Work out the arcs again if the position on the board or the switches changed.
+    fn update_reach(&mut self) {
+        let (w, b) = (self.settings.all_white, self.settings.all_black);
+        if !w && !b {
+            self.reach.clear();
+            self.reach_key = Default::default();
+            return;
+        }
+        let key = (fen(self.shown_position()), w, b);
+        if key == self.reach_key {
+            return;
+        }
+        let pos = self.shown_position();
+        let mut all = Vec::new();
+        for (on, c) in [(w, Color::White), (b, Color::Black)] {
+            if on {
+                all.extend(reach::moves(pos, c));
+            }
+        }
+        self.reach = all;
+        self.reach_key = key;
+    }
+
+    fn paint_all_moves(&self, painter: &egui::Painter, board: Rect, bottom: Color, hover: Option<Square>) {
+        let s = board.width() / 8.0;
+        let starts = |sq: Option<Square>| sq.filter(|sq| self.reach.iter().any(|m| m.from == *sq));
+        let piece = starts(self.selected.filter(|_| self.is_live())).or(starts(hover));
+        let focus = self.list_peek.is_some() || piece.is_some();
+        let hot = |m: &Reach| match self.list_peek {
+            Some((from, to)) => m.from == from && m.to == to,
+            None => Some(m.from) == piece,
+        };
+        let center = |sq| Self::square_rect(board, sq, bottom).center();
+        for lit in [false, true] {
+            for m in self.reach.iter().filter(|m| (focus && hot(m)) == lit) {
+                paint_reach(painter, center(m.from), center(m.to), s, m, focus.then_some(lit));
+            }
+        }
+        if !focus {
+            return;
+        }
+        for m in self.reach.iter().filter(|m| hot(m)).take(8) {
+            let Some(name) = &m.opening else { continue };
+            let text = format!("{}  {}", m.san, name);
+            let g = painter.layout(text, FontId::proportional(13.0), Color32::from_rgb(43, 25, 13), s * 3.4);
+            let size = g.size() + Vec2::new(12.0, 5.0);
+            let mut r = Rect::from_center_size(center(m.to) - Vec2::new(0.0, s * 0.2 + size.y / 2.0), size);
+            let dx = (board.left() + 4.0 - r.left()).max(0.0) + (board.right() - 4.0 - r.right()).min(0.0);
+            let dy = (board.top() + 4.0 - r.top()).max(0.0);
+            r = r.translate(Vec2::new(dx, dy));
+            painter.rect_filled(r, 5.0, Color32::from_rgb(255, 248, 238));
+            painter.galley(r.min + Vec2::new(6.0, 2.5), g, Color32::BLACK);
+        }
+    }
+
+    /// The White and Black switches under the board.
+    fn all_moves_row(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.label("Show all moves:");
+                self.all_moves_switches(ui);
+            },
+        );
+    }
+
+    fn all_moves_switches(&mut self, ui: &mut egui::Ui) {
+        for (on, c) in [
+            (&mut self.settings.all_white, Color::White),
+            (&mut self.settings.all_black, Color::Black),
+        ] {
+            ui.checkbox(on, color_name(c))
+                .on_hover_text(format!("Draw every move {} could make on the board", color_name(c)));
+            let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 5.0, reach_color(c));
+            ui.add_space(8.0);
+        }
+    }
+
+    /// The same moves as text in the Game tab. Pointing at one lights up its arc.
+    fn all_moves_list(&mut self, ui: &mut egui::Ui) {
+        self.update_reach();
+        if !self.settings.all_white && !self.settings.all_black {
+            return;
+        }
+        let pos = self.shown_position();
+        let (turn, check) = (pos.turn(), pos.is_check());
+        let mut peek = None;
+        ui.add_space(6.0);
+        ui.separator();
+        egui::CollapsingHeader::new(RichText::new("All possible moves").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("reach").max_height(150.0).show(ui, |ui| {
+                    for (on, c) in [
+                        (self.settings.all_white, Color::White),
+                        (self.settings.all_black, Color::Black),
+                    ] {
+                        if !on {
+                            continue;
+                        }
+                        let n = self.reach.iter().filter(|m| m.color == c).count();
+                        let note = if c == turn {
+                            format!("{}: {n}", color_name(c))
+                        } else if check {
+                            format!("{}: not shown while {} is in check", color_name(c), color_name(turn))
+                        } else {
+                            format!("{}: {n} if it were {}'s turn", color_name(c), color_name(c))
+                        };
+                        ui.colored_label(reach_color(c), note);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                            for m in self.reach.iter().filter(|m| m.color == c) {
+                                let mut text = RichText::new(&m.san).monospace();
+                                if m.opening.is_some() {
+                                    text = text.strong();
+                                }
+                                let mut r = ui.selectable_label(false, text);
+                                if let Some(o) = &m.opening {
+                                    r = r.on_hover_text(o);
+                                }
+                                if r.hovered() {
+                                    peek = Some((m.from, m.to));
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        self.list_peek = peek;
     }
 
     fn board_ui(&mut self, ui: &mut egui::Ui, board: Rect) {
@@ -1628,6 +1824,14 @@ impl ChessApp {
                 }
             }
         }
+
+        // Every possible move
+        self.update_reach();
+        if !self.reach.is_empty() && anim_t.is_none() {
+            let hover = response.hover_pos().and_then(|p| self.square_at(board, p, bottom));
+            self.paint_all_moves(&painter, board, bottom, hover);
+        }
+        self.list_peek = None;
 
         // Hint arrow
         if let (Some(h), true) = (&self.hint, live) {
@@ -2010,12 +2214,13 @@ impl ChessApp {
         let full = ui.available_rect_before_wrap();
         let bar_h = 34.0;
         let nav_h = 32.0;
+        let all_h = 26.0;
         let eval_w = if self.settings.show_eval_bar { 22.0 } else { 0.0 };
         let side = (full.width() - eval_w - 16.0)
-            .min(full.height() - 2.0 * bar_h - nav_h - 20.0)
+            .min(full.height() - 2.0 * bar_h - nav_h - all_h - 20.0)
             .max(160.0);
         let total_w = eval_w + side;
-        let total_h = 2.0 * bar_h + side + nav_h + 12.0;
+        let total_h = 2.0 * bar_h + side + nav_h + all_h + 12.0;
         let origin = Pos2::new(
             full.center().x - total_w / 2.0,
             full.top() + ((full.height() - total_h) / 2.0).max(0.0),
@@ -2025,6 +2230,7 @@ impl ChessApp {
         let board = Rect::from_min_size(Pos2::new(x0, top_bar.bottom() + 2.0), Vec2::splat(side));
         let bottom_bar = Rect::from_min_size(Pos2::new(x0, board.bottom() + 4.0), Vec2::new(side, bar_h));
         let nav = Rect::from_min_size(Pos2::new(x0, bottom_bar.bottom() + 4.0), Vec2::new(side, nav_h));
+        let all = Rect::from_min_size(nav.left_bottom(), Vec2::new(side, all_h));
         ui.allocate_rect(full, Sense::hover());
 
         let bottom = self.bottom_color();
@@ -2036,6 +2242,7 @@ impl ChessApp {
             self.eval_bar(&ui.painter().clone(), r);
         }
         self.nav_row(ui, nav);
+        self.all_moves_row(ui, all);
 
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < Duration::from_secs(5) {
@@ -2335,6 +2542,10 @@ impl ChessApp {
                 )
                 .on_hover_text("Claude can take a minute or more per move at high levels, so by default only your time counts.");
                 ui.end_row();
+
+                ui.label("Show all moves:");
+                ui.horizontal(|ui| self.all_moves_switches(ui));
+                ui.end_row();
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -2589,6 +2800,7 @@ impl ChessApp {
             }
         });
 
+        self.all_moves_list(ui);
         ui.add_space(6.0);
         ui.separator();
         ui.horizontal(|ui| {
@@ -3163,6 +3375,28 @@ mod tests {
 
     fn mv(pos: &Chess, u: &str) -> Move {
         u.parse::<UciMove>().unwrap().to_move(pos).unwrap()
+    }
+
+    #[test]
+    fn all_moves_follow_the_switches_and_the_shown_position() {
+        let mut a = app();
+        let count = |a: &mut ChessApp| {
+            a.update_reach();
+            let w = a.reach.iter().filter(|m| m.color == Color::White).count();
+            (w, a.reach.len() - w)
+        };
+        assert_eq!(count(&mut a), (0, 0));
+        a.settings.all_white = true;
+        assert_eq!(count(&mut a), (20, 0));
+        play_uci(&mut a, "e2e4");
+        assert_eq!(count(&mut a), (30, 0));
+        a.settings.all_black = true;
+        assert_eq!(count(&mut a), (30, 20));
+        a.settings.all_white = false;
+        assert_eq!(count(&mut a), (0, 20));
+        a.settings.all_white = true;
+        a.go_to(0);
+        assert_eq!(count(&mut a), (20, 20));
     }
 
     fn play_uci(a: &mut ChessApp, u: &str) {

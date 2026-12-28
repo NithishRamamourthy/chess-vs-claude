@@ -24,6 +24,11 @@ they use your Claude subscription. No API key and no PC needed.
 Games are saved to each player's own Claude account through the page's database, move by move. The
 History tab replays them, and **Play from here** starts a new game from any position.
 
+## Show all moves
+
+The White and Black switches (in New game and under the board) draw every possible move as an arc.
+Point at or tap a piece to see only its moves, with the names of the openings they lead to.
+
 ## How difficulty maps to Claude
 
 | Levels | Claude model | Thinking | Other |
