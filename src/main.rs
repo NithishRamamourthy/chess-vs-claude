@@ -11,6 +11,7 @@ mod history;
 mod level;
 mod openings;
 mod pgn;
+mod reach;
 mod settings;
 mod sound;
 

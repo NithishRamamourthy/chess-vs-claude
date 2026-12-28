@@ -59,6 +59,9 @@ pub struct Settings {
     pub animate: bool,
     pub show_coords: bool,
     pub show_legal: bool,
+    /// Draw every move White (or Black) could make as arcs on the board.
+    pub all_white: bool,
+    pub all_black: bool,
     pub show_eval_bar: bool,
     /// "auto" (by level), "" (CLI default), or a model name.
     pub model: String,
@@ -86,6 +89,8 @@ impl Default for Settings {
             animate: true,
             show_coords: true,
             show_legal: true,
+            all_white: false,
+            all_black: false,
             show_eval_bar: true,
             model: "auto".into(),
             coach_model: "auto".into(),
@@ -115,6 +120,8 @@ impl Settings {
         kv("animate", b(self.animate).into());
         kv("show_coords", b(self.show_coords).into());
         kv("show_legal", b(self.show_legal).into());
+        kv("all_white", b(self.all_white).into());
+        kv("all_black", b(self.all_black).into());
         kv("show_eval_bar", b(self.show_eval_bar).into());
         kv("model", self.model.clone());
         kv("coach_model", self.coach_model.clone());
@@ -148,6 +155,8 @@ impl Settings {
                 "animate" => s.animate = flag,
                 "show_coords" => s.show_coords = flag,
                 "show_legal" => s.show_legal = flag,
+                "all_white" => s.all_white = flag,
+                "all_black" => s.all_black = flag,
                 "show_eval_bar" => s.show_eval_bar = flag,
                 "model" => s.model = v.to_string(),
                 "coach_model" => s.coach_model = v.to_string(),
@@ -226,6 +235,7 @@ mod tests {
         s.board_theme = 3;
         s.dark_mode = false;
         s.remember_games = false;
+        s.all_black = true;
         s.model = "".into();
         s.level = 85;
         s.personality = Personality::Rival;
