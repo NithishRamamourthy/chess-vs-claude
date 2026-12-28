@@ -37,6 +37,9 @@ isn't signed: click **More info → Run anyway**.
 - Last move, check and the selected piece are highlighted, and moves are animated.
 - Captured pieces and the material lead are shown next to each player.
 - Seven board colour themes, a light or dark window, and coordinates on the board.
+- **3D board**: drag the board to turn or tilt it, scroll to zoom, and drag a piece to move it. The
+  compass in the corner shows which way each side is. Drag it to turn the board, or click it to
+  face your side again. Untick *3D board* under the board for the flat one.
 - **Flip** turns the board around (or press F).
 - **Show all moves**: draws every possible move as an arc, gold for White and blue for Black, with
   a red ring on captures. Switch each side on or off in New game or under the board at any time.
