@@ -14,6 +14,7 @@ use shakmaty::fen::Fen;
 use shakmaty::{Board, CastlingMode, Chess, Color, File, Move, Piece, Position, Rank, Role, Square};
 
 use crate::ai::{self, ClaudeMove, Hint, Review, ReviewKind};
+use crate::board3d::{self, V3, View};
 use crate::checker;
 use crate::claude;
 use crate::clock::{self, Clock, TIME_CONTROLS};
@@ -22,6 +23,7 @@ use crate::history::{self, History, Outcome};
 use crate::level::{self, Personality};
 use crate::openings::{self, Opening};
 use crate::pgn;
+use crate::reach::{self, Reach};
 use crate::settings::{self, PlayAs, Record, Settings};
 use crate::sound::{self, Sound};
 
@@ -244,6 +246,15 @@ pub struct ChessApp {
     pub selected: Option<Square>,
     pub promotion: Option<Vec<Move>>,
     drag_from: Option<Square>,
+    /// Every move of the sides switched on, for the position in the key.
+    reach: Vec<Reach>,
+    reach_key: (String, bool, bool),
+    /// The move being pointed at in the side panel's list.
+    list_peek: Option<(Square, Square)>,
+    /// How the 3D board is turned, where it's turning to, and whose side it last faced.
+    view3d: View,
+    view_goal: Option<(f32, f32, f32)>,
+    view_side: Option<Color>,
     pub flipped: bool,
     /// Position being viewed (index into `game.positions`); `None` = live.
     pub view: Option<usize>,
@@ -363,6 +374,16 @@ impl ChessApp {
             selected: None,
             promotion: None,
             drag_from: None,
+            reach: Vec::new(),
+            reach_key: Default::default(),
+            list_peek: None,
+            view3d: View {
+                az: 0.0,
+                tilt: board3d::TILT,
+                zoom: 1.0,
+            },
+            view_goal: None,
+            view_side: None,
             flipped: false,
             view: None,
             anim: None,
@@ -1446,6 +1467,74 @@ fn paint_arrow(painter: &egui::Painter, from: Pos2, to: Pos2, width: f32, color:
     ));
 }
 
+fn reach_color(c: Color) -> Color32 {
+    if c == Color::White {
+        Color32::from_rgb(255, 171, 0)
+    } else {
+        Color32::from_rgb(47, 123, 255)
+    }
+}
+
+/// A move drawn as an arc from the piece to where it can go. `on`: picked out (`Some(true)`),
+/// faded because another piece is picked out (`Some(false)`), or neither.
+fn paint_reach(painter: &egui::Painter, from: Pos2, to: Pos2, s: f32, m: &Reach, on: Option<bool>) {
+    let alpha = match on {
+        Some(true) => 1.0,
+        Some(false) => 0.1,
+        None if m.opening.is_some() => 0.85,
+        None => 0.55,
+    };
+    let width = s * match on {
+        Some(true) => 0.08,
+        _ if m.opening.is_some() => 0.06,
+        _ => 0.045,
+    };
+    let color = reach_color(m.color).gamma_multiply(alpha);
+    let d = to - from;
+    let len = d.length().max(1.0);
+    // Bow upwards; straight up-and-down moves bow to the right.
+    let mut n = Vec2::new(d.y, -d.x) / len;
+    if n.y > 0.01 || (n.y.abs() <= 0.01 && n.x < 0.0) {
+        n = -n;
+    }
+    let ctrl = from + d * 0.5 + n * (0.14 * s + len * 0.13);
+    let arc = |stroke: Stroke| {
+        painter.add(egui::epaint::QuadraticBezierShape::from_points_stroke(
+            [from, ctrl, to],
+            false,
+            Color32::TRANSPARENT,
+            stroke,
+        ));
+    };
+    if on == Some(true) {
+        arc(Stroke::new(s * 0.13, Color32::from_black_alpha(115)));
+    }
+    arc(Stroke::new(width, color));
+    if m.capture {
+        let red = Color32::from_rgb(229, 40, 30).gamma_multiply(alpha);
+        painter.circle_stroke(to, s * 0.42, Stroke::new(s * 0.07, red));
+    } else {
+        let edge = Color32::from_black_alpha((128.0 * alpha) as u8);
+        let r = if on == Some(true) { 0.13 } else { 0.09 };
+        painter.circle(to, s * r, color, Stroke::new(s * 0.025, edge));
+    }
+}
+
+/// An opening name standing just above the square its move goes to.
+fn paint_opening_label(painter: &egui::Painter, board: Rect, at: Pos2, m: &Reach) {
+    let Some(name) = &m.opening else { return };
+    let text = format!("{}  {}", m.san, name);
+    let wrap = board.width() * 0.42;
+    let g = painter.layout(text, FontId::proportional(13.0), Color32::from_rgb(43, 25, 13), wrap);
+    let size = g.size() + Vec2::new(12.0, 5.0);
+    let mut r = Rect::from_center_size(at - Vec2::new(0.0, board.width() * 0.025 + size.y / 2.0), size);
+    let dx = (board.left() + 4.0 - r.left()).max(0.0) + (board.right() - 4.0 - r.right()).min(0.0);
+    let dy = (board.top() + 4.0 - r.top()).max(0.0);
+    r = r.translate(Vec2::new(dx, dy));
+    painter.rect_filled(r, 5.0, Color32::from_rgb(255, 248, 238));
+    painter.galley(r.min + Vec2::new(6.0, 2.5), g, Color32::BLACK);
+}
+
 // ---------------------------------------------------------------------------
 // Drawing the board
 // ---------------------------------------------------------------------------
@@ -1524,7 +1613,467 @@ impl ChessApp {
         }
     }
 
+    /// Work out the arcs again if the position on the board or the switches changed.
+    fn update_reach(&mut self) {
+        let (w, b) = (self.settings.all_white, self.settings.all_black);
+        if !w && !b {
+            self.reach.clear();
+            self.reach_key = Default::default();
+            return;
+        }
+        let key = (fen(self.shown_position()), w, b);
+        if key == self.reach_key {
+            return;
+        }
+        let pos = self.shown_position();
+        let mut all = Vec::new();
+        for (on, c) in [(w, Color::White), (b, Color::Black)] {
+            if on {
+                all.extend(reach::moves(pos, c));
+            }
+        }
+        self.reach = all;
+        self.reach_key = key;
+    }
+
+    /// Whether some moves are picked out, and the piece they belong to.
+    fn reach_focus(&self, hover: Option<Square>) -> (bool, Option<Square>) {
+        let starts = |sq: Option<Square>| sq.filter(|sq| self.reach.iter().any(|m| m.from == *sq));
+        let piece = starts(self.selected.filter(|_| self.is_live())).or(starts(hover));
+        (self.list_peek.is_some() || piece.is_some(), piece)
+    }
+
+    fn reach_hot(&self, m: &Reach, piece: Option<Square>) -> bool {
+        match self.list_peek {
+            Some((from, to)) => m.from == from && m.to == to,
+            None => Some(m.from) == piece,
+        }
+    }
+
+    fn paint_all_moves(&self, painter: &egui::Painter, board: Rect, bottom: Color, hover: Option<Square>) {
+        let s = board.width() / 8.0;
+        let (focus, piece) = self.reach_focus(hover);
+        let hot = |m: &Reach| self.reach_hot(m, piece);
+        let center = |sq| Self::square_rect(board, sq, bottom).center();
+        for lit in [false, true] {
+            for m in self.reach.iter().filter(|m| (focus && hot(m)) == lit) {
+                paint_reach(painter, center(m.from), center(m.to), s, m, focus.then_some(lit));
+            }
+        }
+        if !focus {
+            return;
+        }
+        for m in self.reach.iter().filter(|m| hot(m)).take(8) {
+            paint_opening_label(painter, board, center(m.to), m);
+        }
+    }
+
+    /// The White and Black switches under the board.
+    fn all_moves_row(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        ui.scope_builder(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+            |ui| {
+                ui.label("Show all moves:");
+                self.all_moves_switches(ui);
+                ui.add_space(10.0);
+                ui.checkbox(&mut self.settings.three_d, "3D board")
+                    .on_hover_text("Drag the board to turn it and scroll to zoom. The compass brings it back.");
+            },
+        );
+    }
+
+    fn all_moves_switches(&mut self, ui: &mut egui::Ui) {
+        for (on, c) in [
+            (&mut self.settings.all_white, Color::White),
+            (&mut self.settings.all_black, Color::Black),
+        ] {
+            ui.checkbox(on, color_name(c))
+                .on_hover_text(format!("Draw every move {} could make on the board", color_name(c)));
+            let (r, _) = ui.allocate_exact_size(Vec2::new(12.0, 12.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 5.0, reach_color(c));
+            ui.add_space(8.0);
+        }
+    }
+
+    /// The same moves as text in the Game tab. Pointing at one lights up its arc.
+    fn all_moves_list(&mut self, ui: &mut egui::Ui) {
+        self.update_reach();
+        if !self.settings.all_white && !self.settings.all_black {
+            return;
+        }
+        let pos = self.shown_position();
+        let (turn, check) = (pos.turn(), pos.is_check());
+        let mut peek = None;
+        ui.add_space(6.0);
+        ui.separator();
+        egui::CollapsingHeader::new(RichText::new("All possible moves").strong())
+            .default_open(true)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().id_salt("reach").max_height(150.0).show(ui, |ui| {
+                    for (on, c) in [
+                        (self.settings.all_white, Color::White),
+                        (self.settings.all_black, Color::Black),
+                    ] {
+                        if !on {
+                            continue;
+                        }
+                        let n = self.reach.iter().filter(|m| m.color == c).count();
+                        let note = if c == turn {
+                            format!("{}: {n}", color_name(c))
+                        } else if check {
+                            format!("{}: not shown while {} is in check", color_name(c), color_name(turn))
+                        } else {
+                            format!("{}: {n} if it were {}'s turn", color_name(c), color_name(c))
+                        };
+                        ui.colored_label(reach_color(c), note);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 2.0);
+                            for m in self.reach.iter().filter(|m| m.color == c) {
+                                let mut text = RichText::new(&m.san).monospace();
+                                if m.opening.is_some() {
+                                    text = text.strong();
+                                }
+                                let mut r = ui.selectable_label(false, text);
+                                if let Some(o) = &m.opening {
+                                    r = r.on_hover_text(o);
+                                }
+                                if r.hovered() {
+                                    peek = Some((m.from, m.to));
+                                }
+                            }
+                        });
+                    }
+                });
+            });
+        self.list_peek = peek;
+    }
+
     fn board_ui(&mut self, ui: &mut egui::Ui, board: Rect) {
+        if self.settings.three_d {
+            self.solid_board_ui(ui, board);
+        } else {
+            self.flat_board_ui(ui, board);
+        }
+        self.board_banners(ui, board);
+    }
+
+    /// How far the last move's glide has got; `None` when nothing is moving.
+    fn anim_progress(&mut self, ctx: &egui::Context) -> Option<f32> {
+        let t = self.anim.as_ref()?.start.elapsed().as_secs_f32() / ANIM_SECS;
+        if !self.is_live() || t >= 1.0 {
+            self.anim = None;
+            return None;
+        }
+        ctx.request_repaint();
+        Some(t)
+    }
+
+    /// The square meant by a pointer position on the 3D board: a piece standing there, or the
+    /// square itself.
+    fn pick(&self, cam: &board3d::Camera, p: Pos2) -> Option<Square> {
+        let pos = self.shown_position();
+        let pieces: Vec<(Square, Role)> = pos.board().iter().map(|(sq, p)| (sq, p.role)).collect();
+        let square = cam.square(p);
+        let hits = cam.pieces_at(p, &pieces);
+        if !self.is_live() {
+            return hits.first().copied().or(square);
+        }
+        let legal = pos.legal_moves();
+        let mine = |sq: &Square| pos.turn() == self.human && legal.iter().any(|m| m.from() == Some(*sq));
+        let all = || hits.iter().copied().chain(square);
+        if let Some(sel) = self.selected {
+            // A tall piece can stand in front of the square you want to move to.
+            let goes = |sq: &Square| legal.iter().any(|m| m.from() == Some(sel) && uci_squares(m).1 == *sq);
+            if let Some(sq) = all().find(goes) {
+                return Some(sq);
+            }
+        }
+        all().find(mine).or(hits.first().copied()).or(square)
+    }
+
+    fn solid_board_ui(&mut self, ui: &mut egui::Ui, board: Rect) {
+        let id = ui.scope_id().with("board3d");
+        let response = ui.interact(board, id, Sense::click_and_drag());
+        let painter = ui.painter_at(board);
+        let live = self.is_live();
+        let bottom = self.bottom_color();
+
+        // Turning: drag anything that isn't a piece you can move
+        if self.view_side != Some(bottom) {
+            if self.view_side.is_some() {
+                self.view_goal = Some((View::home(bottom), self.view3d.tilt, self.view3d.zoom));
+            } else {
+                self.view3d.az = View::home(bottom);
+            }
+            self.view_side = Some(bottom);
+        }
+        let compass = Rect::from_min_size(
+            Pos2::new(board.right() - 80.0, board.top() + if live { 10.0 } else { 44.0 }),
+            Vec2::splat(70.0),
+        );
+        let dial = ui
+            .interact(compass, id.with("compass"), Sense::click_and_drag())
+            .on_hover_text("Drag to turn the board. Click to face your side again.");
+        if dial.clicked() {
+            self.view_goal = Some((View::home(bottom), board3d::TILT, 1.0));
+        }
+        if let (true, Some(p)) = (dial.dragged(), dial.interact_pointer_pos()) {
+            let angle = |p: Pos2| (p.x - compass.center().x).atan2(compass.center().y - p.y);
+            let d = angle(p) - angle(p - dial.drag_delta());
+            self.view3d.turn(d.sin().atan2(d.cos()), 0.0);
+            self.view_goal = None;
+        }
+        if response.dragged() && self.drag_from.is_none() && !response.drag_started() {
+            let d = response.drag_delta() * (3.4 / board.width());
+            self.view3d.turn(-d.x, -d.y);
+            self.view_goal = None;
+        }
+        if response.hovered() {
+            let (scroll, pinch) = ui.input(|i| (i.smooth_scroll_delta().y, i.zoom_delta()));
+            self.view3d.zoom = (self.view3d.zoom * (scroll * 0.002).exp() * pinch).clamp(0.7, 2.6);
+        }
+        if let Some((az, tilt, zoom)) = self.view_goal {
+            let k = 1.0 - (-9.0 * ui.input(|i| i.stable_dt).min(0.05)).exp();
+            let d = (az - self.view3d.az).sin().atan2((az - self.view3d.az).cos());
+            self.view3d.turn(d * k, (tilt - self.view3d.tilt) * k);
+            self.view3d.zoom += (zoom - self.view3d.zoom) * k;
+            if d.abs() < 0.002 && (tilt - self.view3d.tilt).abs() < 0.002 && (zoom - self.view3d.zoom).abs() < 0.002 {
+                self.view3d = View { az, tilt, zoom };
+                self.view_goal = None;
+            }
+            ui.ctx().request_repaint();
+        }
+
+        let cam = self.view3d.camera(board);
+        let pos = self.shown_position().clone();
+        let pointer = ui.ctx().pointer_latest_pos();
+        let anim_t = self.anim_progress(ui.ctx());
+
+        // Table, board and squares
+        let mut back = egui::Mesh::default();
+        for (p, c) in [
+            (board.left_top(), Color32::from_rgb(44, 27, 17)),
+            (board.right_top(), Color32::from_rgb(44, 27, 17)),
+            (board.right_bottom(), Color32::from_rgb(18, 10, 6)),
+            (board.left_bottom(), Color32::from_rgb(18, 10, 6)),
+        ] {
+            back.colored_vertex(p, c);
+        }
+        back.add_triangle(0, 1, 2);
+        back.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(back));
+        board3d::paint_body(&painter, &cam);
+        let theme = self.theme();
+        let mut top = egui::Mesh::default();
+        for sq in Square::ALL {
+            cam.square_quad(&mut top, sq, if sq.is_light() { theme.light } else { theme.dark });
+        }
+        let idx = self.view_index();
+        if idx > 0 {
+            let last = &self.game.moves[idx - 1];
+            for sq in last.from.into_iter().chain([last.to]) {
+                cam.square_quad(&mut top, sq, LAST_MOVE);
+            }
+        }
+        if let (Some(sel), true) = (self.selected, live) {
+            cam.square_quad(&mut top, sel, SELECTED);
+        }
+        painter.add(egui::Shape::mesh(top));
+        let disc = |c: V3, r: f32, color: Color32| {
+            painter.add(egui::Shape::convex_polygon(cam.disc(c, r), color, Stroke::NONE));
+        };
+        let ring = |c: V3, r: f32, stroke: Stroke| {
+            painter.add(egui::Shape::closed_line(cam.disc(c, r), stroke));
+        };
+        if pos.is_check() {
+            if let Some(k) = pos.board().king_of(pos.turn()) {
+                disc(board3d::square_pos(k, 0.0), 0.47, CHECK);
+            }
+        }
+        if let (Some(sel), true, true) = (self.selected, live, self.settings.show_legal) {
+            for m in pos.legal_moves().iter().filter(|m| m.from() == Some(sel)) {
+                let c = board3d::square_pos(uci_squares(m).1, 0.0);
+                if m.is_capture() {
+                    ring(c, 0.44, Stroke::new(cam.unit(c) * 0.07, TARGET));
+                } else {
+                    disc(c, 0.15, TARGET);
+                }
+            }
+        }
+        if self.settings.show_coords {
+            for i in 0..8u32 {
+                let p = i as f32 - 3.5;
+                let file = ((b'a' + i as u8) as char, [V3(p, 0.0, 4.3), V3(p, 0.0, -4.3)]);
+                let rank = ((b'8' - i as u8) as char, [V3(-4.3, 0.0, p), V3(4.3, 0.0, p)]);
+                for (ch, places) in [file, rank] {
+                    for c in places {
+                        painter.text(
+                            cam.at(c),
+                            Align2::CENTER_CENTER,
+                            ch,
+                            FontId::proportional(cam.unit(c) * 0.3),
+                            Color32::from_rgb(240, 214, 171),
+                        );
+                    }
+                }
+            }
+        }
+
+        // Pieces
+        let mut pieces: Vec<(V3, Role, Color)> = Vec::with_capacity(32);
+        for (sq, p) in pos.board().iter() {
+            let mut at = board3d::square_pos(sq, 0.0);
+            let mut role = p.role;
+            if Some(sq) == self.drag_from {
+                if let Some(g) = pointer.and_then(|p| cam.ground(p)) {
+                    at = V3(g.0.clamp(-5.0, 5.0), 0.35, g.2.clamp(-5.0, 5.0));
+                }
+            } else if let (Some(a), Some(t)) = (self.anim.as_ref().filter(|a| a.to == sq), anim_t) {
+                let e = 1.0 - (1.0 - t).powi(3);
+                at = board3d::square_pos(a.from, 0.0).lerp(at, e);
+                at.1 = (t * std::f32::consts::PI).sin() * if a.piece.role == Role::Knight { 1.2 } else { 0.3 };
+                // Promotions glide as the pawn, then show the new piece.
+                role = a.piece.role;
+            }
+            pieces.push((at, role, p.color));
+        }
+        for &(at, role, _) in &pieces {
+            board3d::paint_shadow(&painter, &cam, at, role);
+        }
+        board3d::paint_pieces(&painter, &cam, &pieces);
+
+        // Every possible move, as arcs standing over the board
+        self.update_reach();
+        let over = response.hover_pos().filter(|_| !dial.hovered());
+        let hover = over.and_then(|p| self.pick(&cam, p));
+        if !self.reach.is_empty() && anim_t.is_none() {
+            let (focus, piece) = self.reach_focus(hover);
+            for lit in [false, true] {
+                for m in self.reach.iter().filter(|m| (focus && self.reach_hot(m, piece)) == lit) {
+                    let alpha = match (focus, lit) {
+                        (true, true) => 1.0,
+                        (true, false) => 0.08,
+                        _ if m.opening.is_some() => 0.9,
+                        _ => 0.5,
+                    };
+                    let color = reach_color(m.color).gamma_multiply(alpha);
+                    let c = board3d::square_pos(m.to, 0.03);
+                    let u = cam.unit(c);
+                    let line = board3d::arc(&cam, m.from, m.to);
+                    if lit {
+                        let edge = Stroke::new(u * 0.13, Color32::from_black_alpha(115));
+                        painter.add(egui::Shape::line(line.clone(), edge));
+                    }
+                    let width = if lit { 0.09 } else { 0.05 };
+                    painter.add(egui::Shape::line(line, Stroke::new(u * width, color)));
+                    if m.capture {
+                        let red = Color32::from_rgb(229, 40, 30).gamma_multiply(alpha);
+                        ring(c, 0.41, Stroke::new(u * 0.07, red));
+                    } else {
+                        disc(c, if lit { 0.13 } else { 0.09 }, color);
+                    }
+                }
+            }
+            if focus {
+                for m in self.reach.iter().filter(|m| self.reach_hot(m, piece)).take(8) {
+                    paint_opening_label(&painter, board, cam.at(board3d::square_pos(m.to, 0.1)), m);
+                }
+            }
+        }
+        self.list_peek = None;
+
+        // Hint arrow
+        if let (Some(h), true) = (&self.hint, live) {
+            if let (Some(m), true) = (h.mv, h.at_ply == self.game.moves.len()) {
+                if let (Some(from), to) = uci_squares(&m) {
+                    let line = board3d::arc(&cam, from, to);
+                    let w = cam.unit(board3d::square_pos(to, 0.0)) * 0.15;
+                    painter.add(egui::Shape::line(line[..=19].to_vec(), Stroke::new(w, HINT)));
+                    paint_arrow(&painter, line[18], line[24], w, HINT);
+                }
+            }
+        }
+
+        self.paint_compass(ui.painter(), compass);
+
+        // Input
+        if response.drag_started() && self.can_move_now() {
+            let origin = ui.input(|i| i.pointer.press_origin());
+            if let Some(sq) = origin.and_then(|p| self.pick(&cam, p)) {
+                let own = pos.board().piece_at(sq).is_some_and(|p| p.color == self.human);
+                if own && pos.legal_moves().iter().any(|m| m.from() == Some(sq)) {
+                    self.drag_from = Some(sq);
+                    self.selected = Some(sq);
+                }
+            }
+        }
+        if response.drag_stopped() {
+            if let Some(from) = self.drag_from.take() {
+                if let Some(to) = pointer.and_then(|p| cam.square(p)) {
+                    self.human_drag(from, to);
+                }
+            }
+        }
+        if response.clicked() && live {
+            match response.interact_pointer_pos().and_then(|p| self.pick(&cam, p)) {
+                Some(sq) => self.human_click(sq),
+                None => self.selected = None,
+            }
+        }
+        if response.secondary_clicked() {
+            self.selected = None;
+        }
+        if self.drag_from.is_some() || response.dragged() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if over.is_some() {
+            let own = hover.and_then(|sq| pos.board().piece_at(sq)).is_some_and(|p| p.color == self.human);
+            let icon = if live && own { egui::CursorIcon::PointingHand } else { egui::CursorIcon::Grab };
+            ui.ctx().set_cursor_icon(icon);
+        }
+    }
+
+    /// The dial in the corner: B points at Black's side of the board, W at White's.
+    fn paint_compass(&self, painter: &egui::Painter, r: Rect) {
+        let brass = Color32::from_rgb(202, 161, 94);
+        let c = r.center();
+        let radius = r.width() / 2.0;
+        let dir = |a: f32| Vec2::new(a.sin(), -a.cos());
+        painter.circle_filled(c + Vec2::new(0.0, 3.0), radius + 1.0, Color32::from_black_alpha(90));
+        painter.circle_filled(c, radius, brass);
+        painter.circle_filled(c, radius * 0.9, Color32::from_rgb(35, 21, 12));
+        let az = self.view3d.az;
+        for i in 0..24 {
+            let d = dir(az + i as f32 / 24.0 * std::f32::consts::TAU);
+            let (inner, w) = if i % 6 == 0 { (0.68, 2.0) } else { (0.76, 1.0) };
+            painter.line_segment([c + d * radius * inner, c + d * radius * 0.85], Stroke::new(w, brass));
+        }
+        let side = dir(az + std::f32::consts::FRAC_PI_2) * radius * 0.13;
+        for (a, needle, bg, ink, text) in [
+            (az, Color32::from_rgb(255, 106, 61), Color32::from_rgb(13, 7, 5), Color32::WHITE, "B"),
+            (
+                az + std::f32::consts::PI,
+                Color32::from_rgb(243, 228, 200),
+                Color32::from_rgb(255, 246, 228),
+                Color32::from_rgb(43, 25, 13),
+                "W",
+            ),
+        ] {
+            let d = dir(a);
+            painter.add(egui::Shape::convex_polygon(
+                vec![c + d * radius * 0.44, c + side, c - side],
+                needle,
+                Stroke::NONE,
+            ));
+            let p = c + d * radius * 0.61;
+            painter.circle(p, radius * 0.23, bg, Stroke::new(1.5, brass));
+            painter.text(p, Align2::CENTER_CENTER, text, FontId::proportional(radius * 0.32), ink);
+        }
+        painter.circle_filled(c, radius * 0.09, brass);
+    }
+
+    fn flat_board_ui(&mut self, ui: &mut egui::Ui, board: Rect) {
         let id = ui.scope_id().with("board");
         let response = ui.interact(board, id, Sense::click_and_drag());
         let painter = ui.painter_at(board.expand(2.0));
@@ -1569,21 +2118,7 @@ impl ChessApp {
         }
 
         // Animation of the last move
-        let anim_t = match (&self.anim, live) {
-            (Some(a), true) => {
-                let t = a.start.elapsed().as_secs_f32() / ANIM_SECS;
-                if t >= 1.0 {
-                    None
-                } else {
-                    ui.ctx().request_repaint();
-                    Some(t)
-                }
-            }
-            _ => None,
-        };
-        if anim_t.is_none() {
-            self.anim = None;
-        }
+        let anim_t = self.anim_progress(ui.ctx());
 
         // Pieces
         for i in 0..64u32 {
@@ -1628,6 +2163,14 @@ impl ChessApp {
                 }
             }
         }
+
+        // Every possible move
+        self.update_reach();
+        if !self.reach.is_empty() && anim_t.is_none() {
+            let hover = response.hover_pos().and_then(|p| self.square_at(board, p, bottom));
+            self.paint_all_moves(&painter, board, bottom, hover);
+        }
+        self.list_peek = None;
 
         // Hint arrow
         if let (Some(h), true) = (&self.hint, live) {
@@ -1693,6 +2236,12 @@ impl ChessApp {
             self.selected = None;
         }
 
+    }
+
+    fn board_banners(&mut self, ui: &mut egui::Ui, board: Rect) {
+        let painter = ui.painter_at(board.expand(2.0));
+        let idx = self.view_index();
+        let live = self.is_live();
         // Banner while looking at an earlier position
         if !live {
             let r = Rect::from_min_size(
@@ -2010,12 +2559,13 @@ impl ChessApp {
         let full = ui.available_rect_before_wrap();
         let bar_h = 34.0;
         let nav_h = 32.0;
+        let all_h = 26.0;
         let eval_w = if self.settings.show_eval_bar { 22.0 } else { 0.0 };
         let side = (full.width() - eval_w - 16.0)
-            .min(full.height() - 2.0 * bar_h - nav_h - 20.0)
+            .min(full.height() - 2.0 * bar_h - nav_h - all_h - 20.0)
             .max(160.0);
         let total_w = eval_w + side;
-        let total_h = 2.0 * bar_h + side + nav_h + 12.0;
+        let total_h = 2.0 * bar_h + side + nav_h + all_h + 12.0;
         let origin = Pos2::new(
             full.center().x - total_w / 2.0,
             full.top() + ((full.height() - total_h) / 2.0).max(0.0),
@@ -2025,6 +2575,7 @@ impl ChessApp {
         let board = Rect::from_min_size(Pos2::new(x0, top_bar.bottom() + 2.0), Vec2::splat(side));
         let bottom_bar = Rect::from_min_size(Pos2::new(x0, board.bottom() + 4.0), Vec2::new(side, bar_h));
         let nav = Rect::from_min_size(Pos2::new(x0, bottom_bar.bottom() + 4.0), Vec2::new(side, nav_h));
+        let all = Rect::from_min_size(nav.left_bottom(), Vec2::new(side, all_h));
         ui.allocate_rect(full, Sense::hover());
 
         let bottom = self.bottom_color();
@@ -2036,6 +2587,7 @@ impl ChessApp {
             self.eval_bar(&ui.painter().clone(), r);
         }
         self.nav_row(ui, nav);
+        self.all_moves_row(ui, all);
 
         if let Some((msg, at)) = &self.toast {
             if at.elapsed() < Duration::from_secs(5) {
@@ -2335,6 +2887,10 @@ impl ChessApp {
                 )
                 .on_hover_text("Claude can take a minute or more per move at high levels, so by default only your time counts.");
                 ui.end_row();
+
+                ui.label("Show all moves:");
+                ui.horizontal(|ui| self.all_moves_switches(ui));
+                ui.end_row();
             });
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -2589,6 +3145,7 @@ impl ChessApp {
             }
         });
 
+        self.all_moves_list(ui);
         ui.add_space(6.0);
         ui.separator();
         ui.horizontal(|ui| {
@@ -2959,6 +3516,7 @@ impl ChessApp {
                     }
                 });
             ui.checkbox(&mut self.settings.dark_mode, "Dark window theme");
+            ui.checkbox(&mut self.settings.three_d, "3D board");
             ui.checkbox(&mut self.settings.show_coords, "Show coordinates");
             ui.checkbox(&mut self.settings.show_legal, "Show legal moves");
             ui.checkbox(&mut self.settings.show_eval_bar, "Show evaluation bar");
@@ -3163,6 +3721,28 @@ mod tests {
 
     fn mv(pos: &Chess, u: &str) -> Move {
         u.parse::<UciMove>().unwrap().to_move(pos).unwrap()
+    }
+
+    #[test]
+    fn all_moves_follow_the_switches_and_the_shown_position() {
+        let mut a = app();
+        let count = |a: &mut ChessApp| {
+            a.update_reach();
+            let w = a.reach.iter().filter(|m| m.color == Color::White).count();
+            (w, a.reach.len() - w)
+        };
+        assert_eq!(count(&mut a), (0, 0));
+        a.settings.all_white = true;
+        assert_eq!(count(&mut a), (20, 0));
+        play_uci(&mut a, "e2e4");
+        assert_eq!(count(&mut a), (30, 0));
+        a.settings.all_black = true;
+        assert_eq!(count(&mut a), (30, 20));
+        a.settings.all_white = false;
+        assert_eq!(count(&mut a), (0, 20));
+        a.settings.all_white = true;
+        a.go_to(0);
+        assert_eq!(count(&mut a), (20, 20));
     }
 
     fn play_uci(a: &mut ChessApp, u: &str) {

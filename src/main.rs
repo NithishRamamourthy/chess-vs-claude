@@ -3,6 +3,7 @@
 
 mod ai;
 mod app;
+mod board3d;
 mod checker;
 mod claude;
 mod clock;
@@ -11,6 +12,7 @@ mod history;
 mod level;
 mod openings;
 mod pgn;
+mod reach;
 mod settings;
 mod sound;
 
@@ -25,6 +27,8 @@ fn main() -> eframe::Result {
             .with_inner_size([1180.0, 800.0])
             .with_min_inner_size([820.0, 600.0])
             .with_drag_and_drop(true),
+        // Smooth edges for the 3D pieces.
+        multisampling: 4,
         ..Default::default()
     };
     eframe::run_native(
