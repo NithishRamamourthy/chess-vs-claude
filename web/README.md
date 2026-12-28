@@ -24,6 +24,12 @@ they use your Claude subscription. No API key and no PC needed.
 Games are saved to each player's own Claude account through the page's database, move by move. The
 History tab replays them, and **Play from here** starts a new game from any position.
 
+## 3D board
+
+On by default, with a **3D board** button under the board to switch to the flat one. Drag to turn,
+scroll or pinch to zoom, and use the compass to turn it or go back to your side. It uses three.js
+r128, loaded from cdnjs (or jsDelivr) the first time it's needed. If that fails, the flat board is used.
+
 ## Show all moves
 
 The White and Black switches (in New game and under the board) draw every possible move as an arc.
