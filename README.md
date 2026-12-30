@@ -27,7 +27,7 @@ The rest of this page is about the Windows app.
 
 ## Run it
 
-1. Download [`chess-vs-claude-windows.zip`](https://github.com/NithishRamamourthy/chess-vs-claude/raw/main/builds/chess-vs-claude-windows.zip)
+1. Download [`chess-vs-claude-windows.zip`](https://github.com/hawk0x/chess-vs-claude/raw/main/builds/chess-vs-claude-windows.zip)
    (version 0.7.0, about 6 MB). The file on the Releases page is an older build without the 3D
    board, game history and move checker.
 2. Unzip it and double-click `chess-vs-claude.exe`. Nothing is installed.
