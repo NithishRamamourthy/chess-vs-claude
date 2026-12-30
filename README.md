@@ -4,8 +4,8 @@ A Windows desktop chess game, written in Rust, where you play against Claude.
 Claude's moves, hints, chat answers and game reviews all come from the **Claude Code CLI**
 (`claude -p`), so it runs on your Claude subscription with no API key.
 
-There is also a web page version for your phone or browser:
-https://claude.ai/artifact/4ReqT35RyudV23oZSSAjKa
+There is also a web page version for your phone or browser, which needs a Claude account:
+**[play it here](https://claude.ai/artifact/4ReqT35RyudV23oZSSAjKa)**
 
 | Folder | What it is |
 |---|---|
@@ -27,7 +27,12 @@ The rest of this page is about the Windows app.
 
 ## Run it
 
-Double-click `chess-vs-claude.exe`. Windows SmartScreen may warn you because the file
+1. Download [`chess-vs-claude-windows.zip`](https://github.com/NithishRamamourthy/chess-vs-claude/raw/main/builds/chess-vs-claude-windows.zip)
+   (version 0.7.0, about 6 MB). The file on the Releases page is an older build without the 3D
+   board, game history and move checker.
+2. Unzip it and double-click `chess-vs-claude.exe`. Nothing is installed.
+
+Windows SmartScreen may warn you because the file
 isn't signed: click **More info → Run anyway**.
 
 ## What's in the game
@@ -171,8 +176,13 @@ Run the tests with `cargo test`.
 
 ## Credits
 
+- The rules of chess come from [shakmaty](https://crates.io/crates/shakmaty) (GPL-3.0-or-later), and
+  the window from [egui](https://github.com/emilk/egui) (MIT or Apache-2.0).
 - The pieces are drawn with the DejaVu Sans font (`assets/DejaVuSans.ttf`), which is free to
   redistribute under the Bitstream Vera / DejaVu license.
 - Opening names come from the lichess
   [chess-openings](https://github.com/lichess-org/chess-openings) list, released into the public
   domain (CC0). See `assets/OPENINGS-LICENSE.txt`.
+- The web page's pieces and rules have [credits of their own](web/README.md#credits).
+
+This is a personal project, not made by or affiliated with Anthropic. Claude is Anthropic's.
