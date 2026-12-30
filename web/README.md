@@ -55,5 +55,5 @@ and the playing instructions for its band (Beginner, Club, Strong club, Master).
 ## Credits
 
 - Rules: chess.js 1.4.0 (BSD 2-Clause, see `build/CHESSJS-LICENSE.txt`).
-- Pieces: Colin M.L. Burnett's set, as packaged by lichess chessground.
+- Pieces: Colin M.L. Burnett's set (GPL-2.0-or-later), as packaged by lichess chessground.
 - Opening names: lichess chess-openings (CC0).

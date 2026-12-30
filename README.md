@@ -179,10 +179,11 @@ Run the tests with `cargo test`.
 - The rules of chess come from [shakmaty](https://crates.io/crates/shakmaty) (GPL-3.0-or-later), and
   the window from [egui](https://github.com/emilk/egui) (MIT or Apache-2.0).
 - The pieces are drawn with the DejaVu Sans font (`assets/DejaVuSans.ttf`), which is free to
-  redistribute under the Bitstream Vera / DejaVu license.
+  redistribute under the Bitstream Vera / DejaVu license (`assets/DEJAVU-LICENSE.txt`).
 - Opening names come from the lichess
   [chess-openings](https://github.com/lichess-org/chess-openings) list, released into the public
   domain (CC0). See `assets/OPENINGS-LICENSE.txt`.
+- The other libraries in the app and their licences are in [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt).
 - The web page's pieces and rules have [credits of their own](web/README.md#credits).
 
 This is a personal project, not made by or affiliated with Anthropic. Claude is Anthropic's.
