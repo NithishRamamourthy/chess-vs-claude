@@ -186,3 +186,11 @@ Run the tests with `cargo test`.
 - The web page's pieces and rules have [credits of their own](web/README.md#credits).
 
 This is a personal project, not made by or affiliated with Anthropic. Claude is Anthropic's.
+
+## Licence
+
+Copyright (C) 2026 Nithish Ramamourthy
+
+Chess vs Claude is free software under the [GNU General Public License](LICENSE), version 3 or, at
+your option, any later version (GPL-3.0-or-later). It comes with no warranty. The font, the opening
+names and the other parts listed under Credits keep their own licences.
