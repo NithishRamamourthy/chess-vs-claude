@@ -1,7 +1,7 @@
 //! Talking to Claude through the `claude` command-line tool (Claude Code).
 //!
 //! The prompt is written to the CLI's stdin and the answer is read from stdout:
-//! `claude -p [--model <model>]`, with extra environment variables such as
+//! `claude -p [--model <model>] --tools "" --strict-mcp-config`, with extra environment variables such as
 //! `CLAUDE_CODE_EFFORT_LEVEL` to set how much Claude thinks before answering.
 
 use std::io::{Read, Write};
@@ -27,6 +27,10 @@ pub const CANCELLED: &str = "cancelled";
 
 /// Start of the error text when the CLI exits with an error status.
 pub const EXITED: &str = "claude exited with";
+
+/// Chess needs no tools. The prompt can hold comments from a PGN file someone else wrote, and those
+/// must never be able to make Claude read files or use the player's connected services.
+const NO_TOOLS: [&str; 3] = ["--tools", "", "--strict-mcp-config"];
 
 /// Locate the `claude` executable.
 ///
@@ -97,6 +101,7 @@ pub fn ask(claude: &Path, prompt: &str, req: &Request, cancel: &AtomicBool) -> R
     if !model.is_empty() {
         cmd.arg("--model").arg(model);
     }
+    cmd.args(NO_TOOLS);
     // Run in an empty scratch folder so Claude has no project files to look at.
     let workdir = std::env::temp_dir().join("chess-vs-claude");
     let _ = std::fs::create_dir_all(&workdir);
@@ -168,4 +173,26 @@ pub fn ask(claude: &Path, prompt: &str, req: &Request, cancel: &AtomicBool) -> R
         return Err(format!("claude returned an empty answer. {}", err.trim()));
     }
     Ok(out)
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn claude_is_started_without_tools() {
+        let dir = std::env::temp_dir().join(format!("cvc-claude-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("claude");
+        std::fs::write(&fake, "#!/bin/sh\ncat >/dev/null\nprintf '[%s]' \"$@\"\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let req = Request {
+            model: "haiku".into(),
+            ..Default::default()
+        };
+        let args = ask(&fake, "hi", &req, &AtomicBool::new(false));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(args.unwrap(), "[-p][--model][haiku][--tools][][--strict-mcp-config]");
+    }
 }

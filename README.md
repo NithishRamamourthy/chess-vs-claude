@@ -124,8 +124,8 @@ or Opus 5.6) and pick the model for hints, chat and reviews (Auto uses Sonnet 5.
 
 ## How Claude picks a move
 
-On Claude's turn the game runs `claude -p --model <model>` in the background and sends the prompt
-on stdin: the moves so far, the FEN and an ASCII board, the moves it may play, the level and
+On Claude's turn the game runs `claude -p --model <model>` in the background, with Claude's tools and
+your connected services switched off (`--tools "" --strict-mcp-config`), and sends the prompt on stdin: the moves so far, the FEN and an ASCII board, the moves it may play, the level and
 style instructions, a summary of your recent games, and a request to end with `MOVE:`, `EVAL:` and `COMMENT:` lines.
 
 From level 30 up, the list of moves comes from the move checker (`src/checker.rs`), best first, with
